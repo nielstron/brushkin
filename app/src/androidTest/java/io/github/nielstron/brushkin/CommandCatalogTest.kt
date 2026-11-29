@@ -52,7 +52,9 @@ class CommandCatalogTest {
                 command("pattern from selection","Create pattern from selection")
                 command("align layer left","Align layer left")
                 command("insert image files","Insert image from files…").run()
-                assertEquals(listOf("pickImageLayerFile"),fileCalls)
+                command("report bug","Report bug").run()
+                assertEquals("Help", command("tutorial", "Guided tour").section)
+                assertEquals(listOf("pickImageLayerFile", "reportBug"),fileCalls)
                 command("edit gradient","Edit gradient…").run()
                 assertEquals("gradient-edit",vm.dialog)
             }

@@ -8,7 +8,6 @@ import androidx.compose.ui.test.assertIsNotSelected
 import androidx.compose.ui.test.assertIsSelected
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onRoot
@@ -48,7 +47,7 @@ class NavigationToolTest {
             }.commit()
         }
     }
-    @get:Rule(order = 1) val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule(order = 1) val ui = editorComposeRule()
 
     private fun slot(number: Int, tool: Tool) =
         ui.onNodeWithContentDescription("Tool slot $number: ${tool.label}")

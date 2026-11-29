@@ -68,7 +68,8 @@ class DocumentTab internal constructor(val id: Long, name: String) {
 class DocumentTabs(
     private val engine: Engine,
     private val filesDir: File,
-    private val prefs: SharedPreferences,
+    /** A null store gives the guided tour one in-memory document with no tab files. */
+    private val prefs: SharedPreferences?,
     private val scope: CoroutineScope,
     private val host: Host,
 ) {
@@ -105,7 +106,7 @@ class DocumentTabs(
     private var nextId = 1L
 
     init {
-        val saved = runCatching { prefs.getString("tabs", null)?.let(::JSONObject) }.getOrNull()
+        val saved = runCatching { prefs?.getString("tabs", null)?.let(::JSONObject) }.getOrNull()
         val list = saved?.optJSONArray("tabs")
         if (list != null && list.length() > 0) {
             for (i in 0 until list.length()) list.getJSONObject(i).let { items.add(DocumentTab(it.getLong("id"), it.getString("name"))) }
@@ -113,7 +114,7 @@ class DocumentTabs(
             active = items.firstOrNull { it.id == saved.optLong("active") } ?: items[0]
         } else {
             // Before tabs there was one autosaved image; it becomes the first tab, in the same file.
-            active = DocumentTab(0, prefs.getString("name", "Untitled") ?: "Untitled")
+            active = DocumentTab(0, if (prefs == null) "Tour practice" else prefs.getString("name", "Untitled") ?: "Untitled")
             items.add(active)
         }
     }
@@ -123,6 +124,7 @@ class DocumentTabs(
     private fun thumbnailOf(tab: DocumentTab) = File(tabsDir, "${tab.id}.thumb.png")
 
     private fun persist() {
+        if (prefs == null) return
         val list = JSONArray()
         for (t in items) list.put(JSONObject().put("id", t.id).put("name", t.name))
         prefs.edit().putString("tabs", JSONObject().put("active", active.id).put("next", nextId).put("tabs", list).toString()).apply()
@@ -130,6 +132,7 @@ class DocumentTabs(
 
     private fun operation(guarded: Boolean = true, block: suspend () -> Unit): Job = scope.launch {
         lock.withLock {
+            if (prefs == null) return@withLock
             if (guarded && !host.canSwitch()) { host.message("Wait until the current operation has finished"); return@withLock }
             block()
         }
@@ -139,6 +142,7 @@ class DocumentTabs(
 
     /** Brings back the active tab; the rest load when they're first opened. */
     suspend fun restore() = lock.withLock {
+        if (prefs == null) return@withLock
         withContext(Dispatchers.IO) {
             tabsDir.mkdirs()
             val known = items.flatMap { listOf("${it.id}.ora", "${it.id}.thumb.png") }.toSet()

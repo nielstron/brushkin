@@ -17,8 +17,8 @@ android {
         applicationId = "de.nielstron.brushkin"
         minSdk = 29
         targetSdk = 36
-        versionCode = 29
-        versionName = "0.9.12"
+        versionCode = 32
+        versionName = "0.9.15"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // LiteRT (object selection) ships native code: ARM only (phones), which keeps the APK small.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -98,6 +98,7 @@ if (playStore) tasks.matching { it.name == "preReleaseBuild" }.configureEach {
 
 dependencies {
     if (playStore) {
+        implementation("com.google.android.play:review:2.0.2")
         implementation("com.google.android.libraries.ads.mobile.sdk:ads-mobile-sdk:1.6.0")
         implementation("com.google.android.ump:user-messaging-platform:4.0.0")
         implementation("com.android.billingclient:billing:9.1.0")
@@ -123,6 +124,7 @@ dependencies {
     implementation("androidx.emoji2:emoji2-emojipicker:1.5.0")
     // SVG import (Apache-2.0, pure Java).
     implementation("com.caverock:androidsvg-aar:1.4")
+    implementation("org.aomedia.avif.android:avif:1.3.0.841110fd")
     // Object selection: MobileSAM (downloaded on first use) on LiteRT 2 (Apache-2.0) with its GPU
     // accelerator (ML Drift, Apache-2.0). Google Play's ai-delivery library is only used for
     // downloading models/NPU packs through Play, which we don't do: excluded so no proprietary

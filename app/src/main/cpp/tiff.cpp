@@ -6,6 +6,7 @@
 #include <jni.h>
 #include <string>
 #include <tiffio.h>
+#include "tiff_samples.h"
 #include <vector>
 
 namespace {
@@ -95,6 +96,16 @@ bool isPage(TIFF *tif) {
   return !TIFFGetField(tif, TIFFTAG_SUBFILETYPE, &type) ||
          (type & (FILETYPE_REDUCEDIMAGE | FILETYPE_MASK)) == 0;
 }
+
+uint16_t pageOrientation(TIFF *tif) {
+  uint16_t orientation = ORIENTATION_TOPLEFT;
+  TIFFGetFieldDefaulted(tif, TIFFTAG_ORIENTATION, &orientation);
+  return orientation;
+}
+
+bool swapsAxes(uint16_t orientation) {
+  return orientation >= ORIENTATION_LEFTTOP && orientation <= ORIENTATION_LEFTBOT;
+}
 } // namespace
 
 /**
@@ -117,6 +128,8 @@ Java_io_github_nielstron_brushkin_export_NativeDecode_tiffPages(JNIEnv *env, job
       TIFFGetField(tif, TIFFTAG_IMAGEWIDTH, &w);
       TIFFGetField(tif, TIFFTAG_IMAGELENGTH, &h);
       if (isPage(tif) && w > 0 && h > 0) {
+        if (swapsAxes(pageOrientation(tif)))
+          std::swap(w, h);
         out.push_back(directory);
         out.push_back(static_cast<jint>(std::min<uint32_t>(w, INT32_MAX)));
         out.push_back(static_cast<jint>(std::min<uint32_t>(h, INT32_MAX)));
@@ -153,7 +166,9 @@ Java_io_github_nielstron_brushkin_export_NativeDecode_tiff(JNIEnv *env, jobject,
     return nullptr;
   }
   char message[1024] = "";
-  if (!TIFFRGBAImageOK(tif, message)) {
+  const TiffSamples samples(tif);
+  const bool useSamples = samples.useSampleReader();
+  if (!useSamples && !TIFFRGBAImageOK(tif, message)) {
     failure(env, std::string("Unsupported TIFF: ") + message);
     return nullptr;
   }
@@ -171,7 +186,21 @@ Java_io_github_nielstron_brushkin_export_NativeDecode_tiff(JNIEnv *env, jobject,
     failure(env, "The TIFF image is too large to open");
     return nullptr;
   }
-  if (!TIFFReadRGBAImageOriented(tif, w, h, raster.data(), ORIENTATION_TOPLEFT, 0)) {
+  const auto orientation = pageOrientation(tif);
+  const bool transpose = swapsAxes(orientation);
+  // libtiff can flip rows and columns but cannot transpose them. For a quarter-turn,
+  // transpose needs the opposite axis flipped, which a bottom-right origin supplies.
+  const int origin = orientation == ORIENTATION_RIGHTTOP || orientation == ORIENTATION_LEFTBOT
+                         ? ORIENTATION_BOTRIGHT : ORIENTATION_TOPLEFT;
+  bool decoded = false;
+  try {
+    decoded = useSamples ? readTiffSamples(tif, samples, w, h, orientation, raster)
+                         : TIFFReadRGBAImageOriented(tif, w, h, raster.data(), origin, 0);
+  } catch (const std::bad_alloc &) {
+    failure(env, "The TIFF image is too large to open");
+    return nullptr;
+  }
+  if (!decoded) {
     failure(env, m.error.empty() ? "Couldn't decode the TIFF image" : m.error);
     return nullptr;
   }
@@ -181,8 +210,8 @@ Java_io_github_nielstron_brushkin_export_NativeDecode_tiff(JNIEnv *env, jobject,
     factor++;
   uint32_t ow = std::max(1u, w / factor), oh = std::max(1u, h / factor);
   std::vector<jint> out(static_cast<size_t>(ow) * oh + 2);
-  out[0] = static_cast<jint>(ow);
-  out[1] = static_cast<jint>(oh);
+  out[0] = static_cast<jint>(transpose ? oh : ow);
+  out[1] = static_cast<jint>(transpose ? ow : oh);
   for (uint32_t y = 0; y < oh; y++)
     for (uint32_t x = 0; x < ow; x++) {
       // libtiff hands out premultiplied ABGR; average there, then un-premultiply for ARGB.
@@ -206,7 +235,8 @@ Java_io_github_nielstron_brushkin_export_NativeDecode_tiff(JNIEnv *env, jobject,
         b = std::min(255u, (b * 255 + a / 2) / a);
       } else if (a == 0)
         r = g = b = 0;
-      out[static_cast<size_t>(y) * ow + x + 2] = static_cast<jint>((a << 24) | (r << 16) | (g << 8) | b);
+      const size_t pixel = transpose ? static_cast<size_t>(x) * oh + y : static_cast<size_t>(y) * ow + x;
+      out[pixel + 2] = static_cast<jint>((a << 24) | (r << 16) | (g << 8) | b);
     }
   auto result = env->NewIntArray(out.size());
   if (result)

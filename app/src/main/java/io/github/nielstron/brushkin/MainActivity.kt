@@ -28,6 +28,8 @@ import io.github.nielstron.brushkin.ui.BrushkinTheme
 import io.github.nielstron.brushkin.ui.EditorScreen
 import io.github.nielstron.brushkin.ui.EditorViewModel
 import io.github.nielstron.brushkin.ui.FileActions
+import io.github.nielstron.brushkin.ui.ImageIssue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -63,6 +65,7 @@ class MainActivity : ComponentActivity(), FileActions {
             // the app was opened then; opening it again would add a copy instead of restoring the tabs.
             val repeated = savedInstanceState != null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
             val shared = if (repeated) null else incomingUri(intent)
+            if (!repeated && intent.action == Intent.ACTION_MAIN) vm.offerFirstUseTour()
             if (shared != null) open(shared) else vm.restoreAtStartup()
         }
     }
@@ -75,6 +78,7 @@ class MainActivity : ComponentActivity(), FileActions {
 
     /** GIMP's keyboard shortcuts for hardware keyboards (text fields get keys first). */
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
+        if (vm.showGuidedTour) return super.onKeyDown(keyCode, event)
         val e = vm.engine
         val sel = e.info.value.hasSelection
         if (event.isCtrlPressed) {
@@ -100,7 +104,13 @@ class MainActivity : ComponentActivity(), FileActions {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        incomingUri(intent)?.let { open(it) }
+        when (intent.action) {
+            Intent.ACTION_MAIN -> if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) vm.offerFirstUseTour()
+            Intent.ACTION_VIEW, Intent.ACTION_SEND -> {
+                vm.deferGuidedTour()
+                incomingUri(intent)?.let { open(it) }
+            }
+        }
     }
 
     private fun incomingUri(i: Intent?): Uri? = when (i?.action) {
@@ -115,6 +125,7 @@ class MainActivity : ComponentActivity(), FileActions {
         super.onStart()
         // The UI is back: undo the tile-cache trim from onTrimMemory (UI_HIDDEN and up).
         NativeGegl.restoreTileCache()
+        if (incomingUri(intent) == null) store.onVisit()
     }
 
     override fun onResume() {
@@ -155,6 +166,36 @@ class MainActivity : ComponentActivity(), FileActions {
     override fun importResources() = pickResources.launch(arrayOf("*/*"))
     override fun saveXcf() = createXcf.launch("${vm.engine.docName.substringBeforeLast('.')}.xcf")
     override fun saveProject() = createProject.launch("${vm.engine.docName.substringBeforeLast('.')}.ora")
+
+    override fun reportBug() = prepareBugReport("Brushkin bug report") {
+        val canvas = vm.engine.flattened()
+        try { BugReport.canvas(this, canvas) } finally { canvas.recycle() }
+    }
+
+    override fun reportImageIssue(issue: ImageIssue) = prepareBugReport("Brushkin image import bug") {
+        BugReport.original(this, issue.uri, issue.name)
+    }
+
+    private fun prepareBugReport(subject: String, attachment: suspend () -> BugReport.Attachment) {
+        fun compose(file: BugReport.Attachment?) {
+            if (!BugReport.compose(this, subject, file))
+                vm.messages.tryEmit("No email app available. You can report this to ${BugReport.EMAIL}.")
+        }
+        lifecycleScope.launch {
+            val file = try {
+                withContext(Dispatchers.IO) { attachment() }
+            } catch (e: CancellationException) { throw e }
+              catch (_: Exception) { null }
+              catch (_: OutOfMemoryError) { null }
+            if (file != null) compose(file) else {
+                android.app.AlertDialog.Builder(this@MainActivity)
+                    .setMessage("Couldn’t attach the image. Open an email draft without it?")
+                    .setPositiveButton("Open draft") { _, _ -> compose(null) }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        }
+    }
 
     override suspend fun exportPreview(options: ImageExportOptions): Bitmap {
         val source = vm.engine.flattened()
@@ -202,6 +243,7 @@ class MainActivity : ComponentActivity(), FileActions {
                     uri
                 }
                 pending = null
+                store.recordExport()
                 vm.exportedImage = io.github.nielstron.brushkin.ui.ExportedImage(uri, options.format.mime)
             } catch (t: Throwable) {
                 pending?.let { withContext(Dispatchers.IO) { contentResolver.delete(it, null, null) } }
@@ -300,15 +342,18 @@ class MainActivity : ComponentActivity(), FileActions {
 
     private fun insertImage(uri: Uri) {
         lifecycleScope.launch {
-            runCatching {
-                val name = withContext(Dispatchers.IO) { displayName(uri) }
+            val name = withContext(Dispatchers.IO) { displayName(uri) }
+            try {
                 val data = withContext(Dispatchers.IO) { contentResolver.openInputStream(uri)!!.use { it.readBytes() } }
-                if (askPages(data, name, insert = true)) return@runCatching
+                if (askPages(data, name, uri, insert = true)) return@launch
                 val result = withContext(Dispatchers.IO) { ImageImport.firstFrame(data) }
                 if (result.originalWidth != result.bitmap.width || result.originalHeight != result.bitmap.height)
                     vm.messages.tryEmit("Scaled from ${result.originalWidth}×${result.originalHeight} to ${result.bitmap.width}×${result.bitmap.height} to fit in memory")
                 vm.placeFloating(result.bitmap, name.substringBeforeLast('.'))
-            }.onFailure { vm.messages.tryEmit("Couldn't open image: ${it.message}") }
+                if (result.metadataWarning) vm.imageIssue = ImageIssue.metadata(name, uri)
+            } catch (e: CancellationException) { throw e }
+              catch (e: Exception) { vm.imageIssue = ImageIssue.failed(name, uri, e, "insert") }
+              catch (e: OutOfMemoryError) { vm.imageIssue = ImageIssue.failed(name, uri, e, "insert") }
         }
     }
 
@@ -316,23 +361,24 @@ class MainActivity : ComponentActivity(), FileActions {
      * SVG, PDF and multi-page TIFF: ask about size, pages and so on first, as GIMP does (or for a
      * PDF's password). False when [data] needs no questions.
      */
-    private suspend fun askPages(data: ByteArray, name: String, insert: Boolean, password: String? = null): Boolean {
+    private suspend fun askPages(data: ByteArray, name: String, uri: Uri, insert: Boolean, password: String? = null): Boolean {
         val source = try { withContext(Dispatchers.IO) { PageImport.probe(data, password) } }
             catch (e: PageImport.PasswordRequired) {
-                vm.pendingPassword = PageImport.Locked(data, name, insert, e.wrong)
+                vm.pendingPassword = PageImport.Locked(data, name, insert, e.wrong, uri)
                 vm.dialog = "pdf-password"
                 return true
             } ?: return false
         if (!PageImport.asks(source)) return false
-        vm.pendingPages = PageImport.Pending(source, name, insert)
+        vm.pendingPages = PageImport.Pending(source, name, insert, uri)
         vm.dialog = "page-import"
         return true
     }
 
     override fun unlockPdf(locked: PageImport.Locked, password: String) {
         lifecycleScope.launch {
-            runCatching { askPages(locked.data, locked.name, locked.insert, password) }
-                .onFailure { vm.messages.tryEmit("Couldn't open ${locked.name}: ${it.message}") }
+            try { askPages(locked.data, locked.name, locked.uri, locked.insert, password) }
+            catch (e: CancellationException) { throw e }
+            catch (e: Exception) { vm.imageIssue = ImageIssue.failed(locked.name, locked.uri, e) }
         }
     }
 
@@ -358,9 +404,9 @@ class MainActivity : ComponentActivity(), FileActions {
                 }
             } catch (t: Exception) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                vm.messages.tryEmit("Couldn't open ${pending.name}: ${t.message}")
+                vm.imageIssue = ImageIssue.failed(pending.name, pending.uri, t)
             } catch (t: OutOfMemoryError) {
-                vm.messages.tryEmit("Couldn't open ${pending.name}: too large, try a smaller size or fewer pages")
+                vm.imageIssue = ImageIssue.failed(pending.name, pending.uri, t)
             } finally { vm.importStatus = null }
         }
     }
@@ -379,15 +425,20 @@ class MainActivity : ComponentActivity(), FileActions {
                     vm.tabs.open(stack, name).join()
                 } else {
                     val data = withContext(Dispatchers.IO) { contentResolver.openInputStream(uri)!!.use { it.readBytes() } }
-                    if (askPages(data, name, insert = false)) return@launch
+                    if (askPages(data, name, uri, insert = false)) return@launch
                     val result = withContext(Dispatchers.IO) { ImageImport.open(data,name) }
                     if(result.originalWidth!=result.stack.width || result.originalHeight!=result.stack.height)
                         vm.messages.tryEmit("Scaled from ${result.originalWidth}×${result.originalHeight} to ${result.stack.width}×${result.stack.height} to fit in memory")
                     result.note?.let { vm.messages.tryEmit(it) }
                     vm.tabs.open(result.stack, name).join()
+                    if (result.metadataWarning) vm.imageIssue = ImageIssue.metadata(name, uri)
                 }
-            } catch (t: Throwable) {
-                vm.messages.tryEmit("Couldn't open $name: ${t.message}")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                vm.imageIssue = ImageIssue.failed(name, uri, e)
+            } catch (e: OutOfMemoryError) {
+                vm.imageIssue = ImageIssue.failed(name, uri, e)
             } finally { vm.importStatus=null; vm.startupLoading=false }
         }
     }

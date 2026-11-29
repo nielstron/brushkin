@@ -1,5 +1,6 @@
 package io.github.nielstron.brushkin
 
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.pdf.PdfDocument
@@ -139,6 +140,38 @@ class PageImportTest {
         assertEquals(listOf("Page 3", "Page 2", "Page 1"), s.layers.map { it.name })
         val colors = s.layers.map { l -> l.pixels.toBitmap().let { b -> b.getPixel(1, 1).also { b.recycle() } } }
         assertEquals(listOf(Color.BLUE, Color.GREEN, Color.RED), colors)
+    }
+
+    @Test fun tiffOrientationIsAppliedToEachPageAndToInsertedImages() {
+        // The same asymmetric RGB grid stored eight ways. Orientation 7 comes first so that
+        // inserting the first page exercises both the swapped axes and the reflection.
+        val orientations = listOf(7, 1, 2, 3, 4, 5, 6, 8)
+        val file = asset("tiff/orientations.tif")
+        val source = PageImport.probe(file)!!
+        assertEquals(orientations.size, source.pageCount)
+        source.pages.forEachIndexed { index, page ->
+            assertEquals("page dimensions with orientation ${orientations[index]}", 3f to 2f, page.width to page.height)
+        }
+
+        fun checkPixels(label: String, bitmap: Bitmap) {
+            try {
+                assertEquals(label, 3, bitmap.width)
+                assertEquals(label, 2, bitmap.height)
+                val actual = IntArray(6)
+                bitmap.getPixels(actual, 0, 3, 0, 0, 3, 2)
+                val expected = intArrayOf(Color.RED, Color.GREEN, Color.BLUE, Color.CYAN, Color.MAGENTA, Color.YELLOW)
+                assertArrayEquals(label, expected, actual)
+            } finally {
+                bitmap.recycle()
+            }
+        }
+        val options = PageImport.defaults(source, insert = false).copy(asImages = true)
+        val documents = ImageImport.openPages(source, options, "orientations.tif")
+        assertEquals(orientations.size, documents.size)
+        documents.forEachIndexed { index, document ->
+            checkPixels("open orientation ${orientations[index]}", document.stack.layers.single().pixels.toBitmap())
+        }
+        checkPixels("insert orientation 7", ImageImport.firstFrame(file).bitmap)
     }
 
     @Test fun tiffCompressionsAndFormats() {

@@ -47,6 +47,29 @@ class ImageImportTest {
             }
         }
     }
+    @Test fun gifImportsEmptyCommentsAndWideLzwCodes() {
+        val assets = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().context.assets
+        val animated = assets.open("decoder/empty-comment.gif").use { it.readBytes() }
+        val layers = ImageImport.open(animated, "animation.gif").stack.layers
+        assertEquals(2, layers.size)
+        assertArrayEquals(intArrayOf(Color.RED, Color.GREEN), layers[0].pixels.readRows(0, 1))
+        assertArrayEquals(intArrayOf(Color.GREEN, Color.RED), layers[1].pixels.readRows(0, 1))
+        assertNull(NativeDecode.gifStill(animated))
+
+        val camera = assets.open("decoder/wide-code.gif").use { it.readBytes() }
+        val single = ImageImport.open(camera, "camera.gif").stack
+        assertArrayEquals(intArrayOf(Color.RED, Color.GREEN), single.layers.single().pixels.readRows(0, 1))
+        val first = ImageImport.firstFrame(camera, maxDim = 1)
+        try {
+            assertEquals(2, first.originalWidth)
+            assertEquals(1, first.originalHeight)
+            assertEquals(1, first.bitmap.width)
+            assertEquals(1, first.bitmap.height)
+        } finally {
+            first.bitmap.recycle()
+        }
+    }
+
     @Test fun arithmeticJpegFallsBackAndStillObeysSizeLimit() {
         val bitmap=Bitmap.createBitmap(120,80,Bitmap.Config.ARGB_8888).apply{eraseColor(Color.RED)}
         val bytes=ImageExportOptions(format=ImageFormat.JPEG,arithmetic=true,quality=95).encode(bitmap)
@@ -62,14 +85,85 @@ class ImageImportTest {
         };image.recycle()
     }
 
+    @Test fun webpWithExifPreambleOpensLikeBareTiff() {
+        val assets = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().context.assets
+        fun open(fixture: String): Stack = assets.open("decoder/$fixture.webp").use {
+            ImageImport.open(it.readBytes(), "shared.jpg").stack
+        }
+
+        val bare = open("exif-tiff")
+        val prefixed = open("exif-prefixed")
+        assertArrayEquals(bare.exportMetadata.exif, prefixed.exportMetadata.exif)
+        assertEquals(300, prefixed.exportMetadata.resolution)
+        assertEquals(3, prefixed.width)
+        assertEquals(2, prefixed.height)
+        val pixels = prefixed.layers.single().pixels.toBitmap()
+        try {
+            assertEquals(Color.RED, pixels.getPixel(0, 0))
+            assertEquals(Color.MAGENTA, pixels.getPixel(2, 1))
+        } finally {
+            pixels.recycle()
+        }
+    }
+
+    @Test fun malformedWebpExifKeepsPixelsAndOtherMetadata() {
+        val assets = androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().context.assets
+        val webp = assets.open("decoder/exif-tiff.webp").use { it.readBytes() }
+        val xmp = "<x:xmpmeta/>".toByteArray()
+        // The first directory points outside the EXIF chunk, but the WebP pixels are intact.
+        val brokenTiff = byteArrayOf(73, 73, 42, 0, 100, 0, 0, 0)
+        val data = NativeExport.webpMetadata(webp, brokenTiff, xmp, null)
+        val document = ImageImport.open(data, "broken-exif.webp")
+        assertTrue(document.metadataWarning)
+        val metadata = document.stack.exportMetadata
+        assertNull(metadata.exif)
+        assertArrayEquals(xmp, metadata.xmp)
+        assertEquals(72, metadata.resolution)
+        val pixels = document.stack.layers.single().pixels.toBitmap()
+        try {
+            assertEquals(Color.MAGENTA, pixels.getPixel(2, 1))
+        } finally {
+            pixels.recycle()
+        }
+    }
+
+    @Test fun jpegFallbackDecodesPixelsWithUnreadableExif() {
+        val source = Bitmap.createBitmap(12, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val jpeg = try {
+            ImageExportOptions(format = ImageFormat.JPEG, arithmetic = true).encode(source)
+        } finally {
+            source.recycle()
+        }
+        val decoded = ImageImport.firstFrame(jpegWithExif(jpeg, byteArrayOf(73, 73)))
+        try {
+            assertTrue(decoded.metadataWarning)
+            assertEquals(12, decoded.bitmap.width)
+            assertEquals(8, decoded.bitmap.height)
+            assertTrue(Color.red(decoded.bitmap.getPixel(1, 1)) > 240)
+        } finally {
+            decoded.bitmap.recycle()
+        }
+    }
+
+    private fun jpegWithExif(jpeg: ByteArray, tiff: ByteArray): ByteArray {
+        val exif = "Exif\u0000\u0000".toByteArray() + tiff
+        val out = java.io.ByteArrayOutputStream()
+        java.io.DataOutputStream(out).use {
+            it.write(jpeg, 0, 2)
+            it.writeShort(0xffe1)
+            it.writeShort(exif.size + 2)
+            it.write(exif)
+            it.write(jpeg, 2, jpeg.size - 2)
+        }
+        return out.toByteArray()
+    }
+
     @Test fun jpegFallbackAppliesExifRotation() {
         val source=Bitmap.createBitmap(24,16,Bitmap.Config.ARGB_8888)
         for(y in 0 until 16)for(x in 0 until 24)source.setPixel(x,y,if(y<8){if(x<12)Color.RED else Color.GREEN}else{if(x<12)Color.BLUE else Color.WHITE})
         val jpeg=ImageExportOptions(format=ImageFormat.JPEG,arithmetic=true,quality=100,subsampling=JpegSampling.FULL).encode(source)
         val tiff=java.nio.ByteBuffer.allocate(26).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply{put('I'.code.toByte());put('I'.code.toByte());putShort(42);putInt(8);putShort(1);putShort(0x112);putShort(3);putInt(1);putShort(6);putShort(0);putInt(0)}.array()
-        val exif="Exif\u0000\u0000".toByteArray()+tiff
-        val out=java.io.ByteArrayOutputStream();out.write(jpeg,0,2);java.io.DataOutputStream(out).apply{writeShort(0xffe1);writeShort(exif.size+2);write(exif);write(jpeg,2,jpeg.size-2)}
-        val decoded=ImageImport.firstFrame(out.toByteArray()).bitmap
+        val decoded=ImageImport.firstFrame(jpegWithExif(jpeg, tiff)).bitmap
         assertEquals(16,decoded.width);assertEquals(24,decoded.height)
         assertTrue(Color.blue(decoded.getPixel(3,3))>240);assertTrue(Color.red(decoded.getPixel(12,3))>240)
         assertTrue(Color.green(decoded.getPixel(12,20))>240);source.recycle();decoded.recycle()

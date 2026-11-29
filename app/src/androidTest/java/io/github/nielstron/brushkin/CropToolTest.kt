@@ -3,7 +3,6 @@ package io.github.nielstron.brushkin
 import android.graphics.Color
 import android.graphics.Path
 import android.graphics.Rect
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.lifecycle.ViewModelProvider
@@ -16,7 +15,7 @@ import org.junit.Rule
 import org.junit.Test
 
 class CropToolTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = editorComposeRule()
 
     @Test fun cropToSelectionHonorsLayerAndImageTargets() = runBlocking {
         val vm = ui.runOnUiThread { ViewModelProvider(ui.activity)[EditorViewModel::class.java] }

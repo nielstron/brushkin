@@ -231,7 +231,10 @@ private fun LayerRow(
         if (l.isGroup) IconButton(onClick = { e.toggleExpanded(l.id) }, modifier = Modifier.size(32.dp, 48.dp)) {
             Icon(if (l.expanded) Icons.Rounded.ExpandMore else Icons.Rounded.ChevronRight, if (l.expanded) "Collapse group" else "Expand group", tint = Ui.muted)
         }
-        IconButton(onClick = { e.setLayer(l.id, if (l.visible) "Hide Layer" else "Show Layer") { it.copy(visible = !it.visible) } }) {
+        IconButton(
+            onClick = { e.setLayer(l.id, if (l.visible) "Hide Layer" else "Show Layer") { it.copy(visible = !it.visible) } },
+            modifier = if (active) Modifier.tourTarget(TourTarget.VISIBILITY) else Modifier,
+        ) {
             Icon(if (l.visible) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff, if (l.visible) "Hide ${l.name}" else "Show ${l.name}", tint = if (l.visible) Ui.text else Ui.muted)
         }
         // Tap the layer or mask thumbnail to choose what tools edit (like GIMP).

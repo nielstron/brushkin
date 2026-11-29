@@ -10,6 +10,8 @@ class StoreIntegration(activity: ComponentActivity) {
     val commands: List<Cmd> = emptyList()
     fun start() {}
     fun resume() {}
+    fun recordExport() {}
+    fun onVisit() {}
     fun close() {}
     @Composable fun Banner(modifier: Modifier, covered: Boolean, onHeightChanged: (Int) -> Unit) {}
     @Composable fun PurchaseDialog() {}

@@ -98,6 +98,8 @@ interface FileActions {
     fun exportTelegram(emoji: String)
     fun openExport(uri: android.net.Uri, mime: String)
     fun share()
+    fun reportBug()
+    fun reportImageIssue(issue: ImageIssue)
     fun importResources()
     /** Opens or inserts a pending SVG, PDF or TIFF as the import dialog chose. */
     fun importPages(pending: io.github.nielstron.brushkin.export.PageImport.Pending, options: io.github.nielstron.brushkin.export.PageImport.Options)

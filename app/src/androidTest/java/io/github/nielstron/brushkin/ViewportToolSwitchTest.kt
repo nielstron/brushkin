@@ -4,7 +4,6 @@ import android.graphics.Color
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
-import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onRoot
@@ -21,7 +20,7 @@ import org.junit.Rule
 import org.junit.Test
 
 class ViewportToolSwitchTest {
-    @get:Rule val ui = createAndroidComposeRule<MainActivity>()
+    @get:Rule val ui = editorComposeRule()
 
     private fun choose(tool: Tool) {
         ui.onNodeWithContentDescription("Menus and commands").performClick()

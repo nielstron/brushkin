@@ -44,6 +44,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     val viewMatrix = Matrix()
     private val inverse = Matrix()
     private var fittedFor = 0L
+    private var viewportOrientation = resources.configuration.orientation
     var flipped = false; private set
     var onViewChanged: (() -> Unit)? = null
     /** Unobscured editor area, measured by the Compose controls in view coordinates. */
@@ -90,7 +91,12 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        fittedFor = 0L // Wait for layout to supply the bounds for the new window.
+        // Keyboard and system-bar transitions resize this view without moving the drawing.
+        val orientation = resources.configuration.orientation
+        if (orientation != viewportOrientation) {
+            viewportOrientation = orientation
+            fittedFor = 0L
+        }
     }
 
     fun fit() {
@@ -110,15 +116,16 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     }
 
     /** Where the view was on a document, for coming back to it. */
-    class SavedView(val matrix: Matrix, val flipped: Boolean, val width: Int, val height: Int)
+    class SavedView(val matrix: Matrix, val flipped: Boolean, val orientation: Int)
 
-    fun saveView() = SavedView(Matrix(viewMatrix), flipped, width, height)
+    fun saveView(): SavedView? = if (fittedFor == 0L) null else
+        SavedView(Matrix(viewMatrix), flipped, viewportOrientation)
 
-    /** Returns to [saved] (fits the image when there's none or the screen has changed since). */
+    /** A keyboard or temporarily smaller host keeps the same document-to-screen coordinates. */
     fun restoreView(saved: SavedView?) {
+        if (saved == null || saved.orientation != resources.configuration.orientation) { fit(); return }
         val s = engine.stack
         fittedFor = (s.width.toLong() shl 32) or s.height.toLong()
-        if (saved == null || saved.width != width || saved.height != height) { fit(); return }
         viewMatrix.set(saved.matrix)
         flipped = saved.flipped
         changed()

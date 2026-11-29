@@ -101,6 +101,8 @@ val KEYWORDS = mapOf(
     "Export image…" to "save picture to gallery photos png jpeg jpg webp gif animation quality",
     "Export as sticker…" to "whatsapp telegram sticker pack",
     "Share image…" to "send picture to someone",
+    "Report bug" to "feedback support issue error problem",
+    "Guided tour" to "tutorial walkthrough onboarding help getting started introduction learn basics first use",
     "Save project (.ora)…" to "save work with layers to continue later",
     "Open image…" to "load photo from gallery",
     "Open project (.ora)…" to "open xcf gimp project layers file",
@@ -170,6 +172,7 @@ fun commands(vm: EditorViewModel, info: DocInfo, files: FileActions, view: () ->
         Cmd("File", "Export image…", "PNG, JPEG, WebP or GIF", run = dlg("export-image")),
         Cmd("File", "Export as sticker…", "WhatsApp or Telegram", run = dlg("export-sticker")),
         Cmd("File", "Share image…", run = { files.share() }),
+        Cmd("File", "Report bug", "email this image", run = files::reportBug),
 
         Cmd("Edit", "Undo", run = { e.undo() }),
         Cmd("Edit", "Redo", run = { e.redo() }),
@@ -282,6 +285,7 @@ fun commands(vm: EditorViewModel, info: DocInfo, files: FileActions, view: () ->
         Cmd("Filters", "Unsharp Mask…", run = dlg("filter:Unsharp Mask")),
         Cmd("Filters", "Pixelize…", run = dlg("filter:Pixelize")),
         Cmd("Filters", "RGB Noise…", run = dlg("filter:RGB Noise")),
+        Cmd("Help", "Guided tour", run = vm::startGuidedTour),
     ) + GEGL_ACTIONS.keys.map { name -> Cmd(io.github.nielstron.brushkin.engine.GeglOperations.menuSection(name), "$name…", run = dlg("filter:$name")) } + panelCommands(vm, info, files, view) + Tool.entries.filter { !it.isAction }.map { t -> Cmd("Tools", t.label, t.group.label, run = { vm.selectTool(t) }) }
 }
 

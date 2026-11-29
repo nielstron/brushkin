@@ -4,17 +4,24 @@ import android.app.Application
 import android.graphics.Color
 import android.graphics.Point
 import android.graphics.PointF
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.core.content.edit
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
 import io.github.nielstron.brushkin.engine.BrushSettings
 import io.github.nielstron.brushkin.engine.Engine
 import io.github.nielstron.brushkin.engine.GradientShape
 import io.github.nielstron.brushkin.engine.PaintTool
+import io.github.nielstron.brushkin.engine.ResourceStore
 import io.github.nielstron.brushkin.engine.SelectMode
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
@@ -120,6 +127,20 @@ enum class Tool(val label: String, val group: ToolGroup, val paint: PaintTool? =
 
 data class ExportedImage(val uri: android.net.Uri, val mime: String)
 
+data class ImageIssue(val message: String, val name: String, val uri: Uri) {
+    companion object {
+        fun failed(name: String, uri: Uri, cause: Throwable, verb: String = "open"): ImageIssue {
+            val detail = if (cause is OutOfMemoryError) "The image is too large to fit in memory."
+                else cause.localizedMessage?.takeIf { it.isNotBlank() }
+            val message = listOfNotNull("Couldn't $verb $name.", detail).joinToString(" ")
+            return ImageIssue(message, name, uri)
+        }
+
+        fun metadata(name: String, uri: Uri) =
+            ImageIssue("Skipped unreadable metadata in $name. The image pixels are available.", name, uri)
+    }
+}
+
 enum class Sheet { NONE, TOOLS, OPTIONS, COLOR, LAYERS, INSERT, HISTORY }
 
 /** Leaving the app saves at once; this covers the ways of ending it that skip that, like a crash. */
@@ -128,7 +149,18 @@ private const val AUTOSAVE_DELAY_MS = 10_000L
 /** Longest side of the Sticker tool's on-canvas preview (px). */
 private const val STICKER_PREVIEW_SIDE = 1024
 
-class EditorViewModel(app: Application) : AndroidViewModel(app) {
+class EditorViewModel private constructor(app: Application, sharedResources: ResourceStore?) : AndroidViewModel(app) {
+    constructor(app: Application) : this(app, null)
+
+    /** Practice uses the same editor and tools, but has its own engine, settings, and undo history. */
+    internal val liveTour = if (sharedResources == null) null else LiveTour()
+    private val practiceStore = ViewModelStore()
+    internal var practiceEditor by mutableStateOf<EditorViewModel?>(null)
+        private set
+    val showGuidedTour get() = practiceEditor != null
+    private var offerAfterRestore = false
+    private var suspendedView: CanvasView.SavedView? = null
+
     val engine = Engine()
     val messages = MutableSharedFlow<String>(extraBufferCapacity = 8)
     var startupLoading by mutableStateOf(true)
@@ -136,16 +168,62 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     var importStatus by mutableStateOf<String?>(null)
     var exportStatus by mutableStateOf<String?>(null)
     var exportedImage by mutableStateOf<ExportedImage?>(null)
+    var imageIssue by mutableStateOf<ImageIssue?>(null)
 
-    private val toolPrefs = app.getSharedPreferences("brushkin-tools", 0)
+    private val documentPrefs = app.getSharedPreferences("brushkin", 0)
+    private val tourPendingKey = "guided-tour-pending"
+
+    init {
+        // Capture this before restoring tabs or opening the first image shared into a fresh install.
+        if (liveTour == null && !documentPrefs.contains(tourPendingKey)) {
+            val hasPreviousSession = documentPrefs.contains("tabs") || documentPrefs.contains("name") ||
+                File(app.filesDir, "autosave.ora").exists()
+            documentPrefs.edit().putBoolean(tourPendingKey, !hasPreviousSession).apply()
+        }
+    }
+
+    fun offerFirstUseTour() {
+        if (!documentPrefs.getBoolean(tourPendingKey, false) || importStatus != null || dialog != null) return
+        if (startupLoading) offerAfterRestore = true else startGuidedTour()
+    }
+
+    fun startGuidedTour() {
+        if (startupLoading || liveTour != null || practiceEditor != null) return
+        suspendedView = canvas?.view?.saveView()
+        val app = getApplication<Application>()
+        val factory = viewModelFactory { initializer { EditorViewModel(app, resources) } }
+        practiceEditor = ViewModelProvider.create(practiceStore, factory)[EditorViewModel::class]
+    }
+
+    /** Restore the viewport after Compose remounts the user's editor following practice. */
+    internal fun restoreCanvasView(view: CanvasView) {
+        val saved = suspendedView ?: return
+        suspendedView = null
+        view.restoreView(saved)
+    }
+
+    fun dismissGuidedTour() {
+        documentPrefs.edit().putBoolean(tourPendingKey, false).apply()
+        deferGuidedTour()
+    }
+
+    /** Receiving an external image has priority. An interrupted first tour can still be offered later. */
+    fun deferGuidedTour() {
+        offerAfterRestore = false
+        practiceEditor = null
+        practiceStore.clear()
+    }
+
+    // The practice editor starts with the default dock and never reads or writes the user's tool choices.
+    private val toolPrefs = if (liveTour == null) app.getSharedPreferences("brushkin-tools", 0) else null
     private val slots = mutableStateListOf<Tool>().apply {
         for ((index, default) in listOf(Tool.NAVIGATE, Tool.BRUSH).withIndex()) {
-            val saved = toolPrefs.getString("dock-tool-$index", null)
+            val saved = toolPrefs?.getString("dock-tool-$index", null)
             add(Tool.entries.firstOrNull { it.name == saved && !it.isAction } ?: default)
         }
     }
     val dockTools: List<Tool> get() = slots
-    var activeToolSlot by mutableIntStateOf(toolPrefs.getInt("active-dock-slot", 0))
+    var activeToolSlot by mutableIntStateOf(toolPrefs?.getInt("active-dock-slot", 0) ?: 0)
         private set
     val tool: Tool get() = slots[activeToolSlot]
     var toolPickerSlot by mutableIntStateOf(activeToolSlot)
@@ -189,7 +267,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     )
 
     // Resources (GIMP brushes, gradients, palettes, patterns, MyPaint brushes), shared by all images.
-    val resources = io.github.nielstron.brushkin.engine.ResourceStore(File(app.filesDir, "resources")).also { io.github.nielstron.brushkin.engine.Library.store = it }
+    val resources = sharedResources ?: ResourceStore(File(app.filesDir, "resources")).also { io.github.nielstron.brushkin.engine.Library.store = it }
     var gradient by mutableStateOf(io.github.nielstron.brushkin.engine.GradientRes.FG_BG)
     var gradientReverse by mutableStateOf(false)
     var palette by mutableStateOf<io.github.nielstron.brushkin.engine.PaletteRes?>(null)
@@ -498,7 +576,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     /** The canvas on screen, while there is one (its zoom and position are kept per tab). */
     var canvas: CanvasHolder? = null
 
-    val tabs = DocumentTabs(engine, app.filesDir, app.getSharedPreferences("brushkin", 0), viewModelScope, object : DocumentTabs.Host {
+    val tabs = DocumentTabs(engine, app.filesDir, if (liveTour == null) documentPrefs else null, viewModelScope, object : DocumentTabs.Host {
         override fun canSwitch() = importStatus == null && exportStatus == null && mlBusy == null && modelProgress == null && engine.busy.value == null
         override fun status(label: String?) { importStatus = label }
         override fun message(text: String) { messages.tryEmit(text) }
@@ -511,6 +589,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                 canvas?.view?.saveView(), lastLineEnd)
         }
         override fun arrived(tab: DocumentTab) {
+            suspendedView = null
             val e = tab.edit
             lastLineEnd = e?.lastLineEnd
             cloneSource = e?.cloneSource; cloneOffset = e?.cloneOffset
@@ -529,21 +608,30 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     init {
         engine.onMessage = { messages.tryEmit(it) }
-        runCatching {
-            io.github.nielstron.brushkin.engine.TextSpec.bundledFonts = mapOf(
-                io.github.nielstron.brushkin.engine.TextSpec.MEME_FONT to android.graphics.Typeface.createFromAsset(app.assets, "fonts/Anton-Regular.ttf"))
-        }
-        tabs.historyDir = java.io.File(app.noBackupFilesDir, "history")
-        io.github.nielstron.brushkin.engine.Effects.factory = { buildEffect(it) }
-        io.github.nielstron.brushkin.engine.Effects.onSkipped = { messages.tryEmit(it) }
-        viewModelScope.launch(Dispatchers.IO) { resources.load() }
-        // Posted, not immediate: the clipboard property is declared further down.
-        viewModelScope.launch(Dispatchers.Main) { clipboardManager.addPrimaryClipChangedListener { refreshClipboard() } }
-        engine.newDocument(1600, 2400, Color.WHITE)
-        // Autosave a few seconds after edits settle, so a crash or a killed process loses little.
-        viewModelScope.launch {
-            @OptIn(kotlinx.coroutines.FlowPreview::class)
-            engine.info.map { it.version }.distinctUntilChanged().drop(1).debounce(AUTOSAVE_DELAY_MS).collect { autosave() }
+        if (liveTour != null) {
+            fg = 0xFFE47845.toInt()
+            settings = settings.copy(size = 36f, hardness = 0.85f, pressureSize = false, pressureOpacity = false)
+            viewModelScope.launch {
+                engine.openStack(practiceLandscape(), "Tour practice").join()
+                startupLoading = false
+            }
+        } else {
+            runCatching {
+                io.github.nielstron.brushkin.engine.TextSpec.bundledFonts = mapOf(
+                    io.github.nielstron.brushkin.engine.TextSpec.MEME_FONT to android.graphics.Typeface.createFromAsset(app.assets, "fonts/Anton-Regular.ttf"))
+            }
+            tabs.historyDir = java.io.File(app.noBackupFilesDir, "history")
+            io.github.nielstron.brushkin.engine.Effects.factory = { buildEffect(it) }
+            io.github.nielstron.brushkin.engine.Effects.onSkipped = { messages.tryEmit(it) }
+            viewModelScope.launch(Dispatchers.IO) { resources.load() }
+            // Posted, not immediate: the clipboard property is declared further down.
+            viewModelScope.launch(Dispatchers.Main) { clipboardManager.addPrimaryClipChangedListener { refreshClipboard() } }
+            engine.newDocument(1600, 2400, Color.WHITE)
+            // Autosave a few seconds after edits settle, so a crash or a killed process loses little.
+            viewModelScope.launch {
+                @OptIn(kotlinx.coroutines.FlowPreview::class)
+                engine.info.map { it.version }.distinctUntilChanged().drop(1).debounce(AUTOSAVE_DELAY_MS).collect { autosave() }
+            }
         }
     }
 
@@ -882,11 +970,12 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
                     messages.tryEmit("Scaled from ${result.originalWidth}×${result.originalHeight} to ${result.stack.width}×${result.stack.height} to fit in memory")
                 result.note?.let { messages.tryEmit(it) }
                 tabs.open(result.stack, "Pasted image.png").join()
+                if (result.metadataWarning) imageIssue = ImageIssue.metadata("clipboard image", uri)
             } catch (t: Exception) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
-                messages.tryEmit("Couldn't paste: ${t.message}")
+                imageIssue = ImageIssue.failed("clipboard image", uri, t, "paste")
             } catch (t: OutOfMemoryError) {
-                messages.tryEmit("Couldn't paste: the image is too large")
+                imageIssue = ImageIssue.failed("clipboard image", uri, t, "paste")
             } finally {
                 importStatus = null
             }
@@ -895,20 +984,33 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Paste an image from the system clipboard as a new layer (ours go back where they came from). */
     fun paste() {
+        if (importStatus != null) return
+        val uri = clipboardImage() ?: return
+        importStatus = "Pasting image"
         viewModelScope.launch {
-            val app = getApplication<Application>()
-            val uri = clipboardImage() ?: return@launch
-            runCatching {
-                val bmp = withContext(Dispatchers.IO) {
-                    android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(app.contentResolver, uri)) { d, info, _ ->
-                        d.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE; d.isMutableRequired = true
-                        val k = maxOf(info.size.width, info.size.height) / 8192f
-                        if (k > 1f) d.setTargetSize((info.size.width / k).toInt(), (info.size.height / k).toInt())
-                    }.let { if (it.config != android.graphics.Bitmap.Config.ARGB_8888) it.copy(android.graphics.Bitmap.Config.ARGB_8888, true) else it }
+            try {
+                val resolver = getApplication<Application>().contentResolver
+                val result = withContext(Dispatchers.IO) {
+                    // Virtual clipboard items can expose pixels only via a typed image stream.
+                    val stream = try {
+                        resolver.openInputStream(uri) ?: throw java.io.FileNotFoundException(uri.toString())
+                    } catch (e: java.io.FileNotFoundException) {
+                        if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT) throw e
+                        resolver.openTypedAssetFileDescriptor(uri, "image/*", null)?.createInputStream() ?: throw e
+                    }
+                    stream.use { io.github.nielstron.brushkin.export.ImageImport.firstFrame(it.readBytes()) }
                 }
                 val own = lastCopy?.takeIf { it.first == uri }?.second
-                placeFloating(bmp, "Pasted Layer", own?.let { android.graphics.Point(it.left, it.top) })
-            }.onFailure { messages.tryEmit("Couldn't paste: ${it.message}") }
+                placeFloating(result.bitmap, "Pasted Layer", own?.let { android.graphics.Point(it.left, it.top) })
+                if (result.metadataWarning) imageIssue = ImageIssue.metadata("clipboard image", uri)
+            } catch (t: Exception) {
+                if (t is kotlinx.coroutines.CancellationException) throw t
+                imageIssue = ImageIssue.failed("clipboard image", uri, t, "paste")
+            } catch (t: OutOfMemoryError) {
+                imageIssue = ImageIssue.failed("clipboard image", uri, t, "paste")
+            } finally {
+                importStatus = null
+            }
         }
     }
 
@@ -918,6 +1020,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
             if (needsToolSetup && tool != Tool.NAVIGATE) selectTool(tool)
         } finally {
             startupLoading = false
+            if (offerAfterRestore) {
+                offerAfterRestore = false
+                offerFirstUseTour()
+            }
         }
     }
 
@@ -930,13 +1036,13 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     // Favorite tools (shown in the toolbar strip and first in the tool list) and how often each tool
     // is picked (the tool list shows the most used ones per section first). Both persist.
-    val recentCommands = RecentCommands(app.getSharedPreferences("brushkin-recent-commands", 0))
+    val recentCommands = RecentCommands(if (liveTour == null) app.getSharedPreferences("brushkin-recent-commands", 0) else null)
 
     val favorites = mutableStateListOf<Tool>().apply {
-        addAll(toolPrefs.getString("favorites", "")!!.split(',').mapNotNull { n -> Tool.entries.firstOrNull { it.name == n } })
+        addAll(toolPrefs?.getString("favorites", "").orEmpty().split(',').mapNotNull { n -> Tool.entries.firstOrNull { it.name == n } })
     }
     private val toolUses = mutableStateMapOf<Tool, Int>().apply {
-        for (e in toolPrefs.getString("uses", "")!!.split(',')) {
+        for (e in toolPrefs?.getString("uses", "").orEmpty().split(',')) {
             val (n, c) = e.split(':').takeIf { it.size == 2 } ?: continue
             Tool.entries.firstOrNull { it.name == n }?.let { put(it, c.toIntOrNull() ?: 0) }
         }
@@ -945,7 +1051,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
 
     fun toggleFavorite(t: Tool) {
         if (!favorites.remove(t)) favorites.add(t)
-        toolPrefs.edit().putString("favorites", favorites.joinToString(",") { it.name }).apply()
+        toolPrefs?.edit { putString("favorites", favorites.joinToString(",") { it.name }) }
     }
 
     /** Moves favorite [t] one place left (-1) or right (+1) in the toolbar. */
@@ -953,7 +1059,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         val i = favorites.indexOf(t); val j = i + delta
         if (i < 0 || j !in favorites.indices) return
         favorites.add(j, favorites.removeAt(i))
-        toolPrefs.edit().putString("favorites", favorites.joinToString(",") { it.name }).apply()
+        toolPrefs?.edit { putString("favorites", favorites.joinToString(",") { it.name }) }
     }
 
     /** While set, a touch on the canvas picks the color under it for an open filter panel. */
@@ -965,7 +1071,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     @JvmOverloads
     fun pickTool(t: Tool, slot: Int = activeToolSlot) {
         toolUses[t] = toolUses(t) + 1
-        toolPrefs.edit().putString("uses", toolUses.entries.joinToString(",") { "${it.key.name}:${it.value}" }).apply()
+        toolPrefs?.edit { putString("uses", toolUses.entries.joinToString(",") { "${it.key.name}:${it.value}" }) }
         when (t) {
             Tool.DEPTH_BLUR -> depthOfField()
             Tool.UPSCALE -> dialog = "upscale"
@@ -1012,7 +1118,10 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
         if (slots[slot] != t || activeToolSlot != slot) {
             slots[slot] = t
             activeToolSlot = slot
-            toolPrefs.edit().putString("dock-tool-$slot", t.name).putInt("active-dock-slot", slot).apply()
+            toolPrefs?.edit {
+                putString("dock-tool-$slot", t.name)
+                putInt("active-dock-slot", slot)
+            }
         }
     }
 
@@ -1071,6 +1180,7 @@ class EditorViewModel(app: Application) : AndroidViewModel(app) {
     fun swapColors() { val t = fg; fg = bg; bg = t }
 
     override fun onCleared() {
+        practiceStore.clear()
         objects.close(); images.close()
         val save = backgroundSave
         outliving.launch { save?.join(); engine.shutdown() }

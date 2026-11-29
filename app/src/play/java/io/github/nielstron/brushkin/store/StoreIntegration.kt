@@ -1,5 +1,7 @@
 package io.github.nielstron.brushkin.store
 
+import com.google.android.play.core.review.ReviewManagerFactory
+import androidx.lifecycle.Lifecycle
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
@@ -87,6 +89,29 @@ class StoreIntegration(private val activity: ComponentActivity) {
                 }
             })
         }
+
+    private val reviewPrefs = activity.getSharedPreferences("play_review", Context.MODE_PRIVATE)
+
+    fun recordExport() {
+        val count = reviewPrefs.getInt("exports", 0)
+        if (count < 2) reviewPrefs.edit().putInt("exports", count + 1).apply()
+    }
+
+    fun onVisit() {
+        if (reviewPrefs.getInt("exports", 0) >= 2) requestPlayReview()
+    }
+
+    private fun requestPlayReview() {
+        if (reviewPrefs.getBoolean("requested", false)) return
+        val manager = ReviewManagerFactory.create(activity)
+        manager.requestReviewFlow().addOnSuccessListener(activity) { info ->
+            if (!activity.isFinishing && activity.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+                && !reviewPrefs.getBoolean("requested", false)) {
+                reviewPrefs.edit().putBoolean("requested", true).apply()
+                manager.launchReviewFlow(activity, info)
+            }
+        }
+    }
 
     fun start() {
         connect()

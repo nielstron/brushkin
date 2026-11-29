@@ -21,6 +21,8 @@ Device tests (excluding the hardware-only survey):
   -Pandroid.testInstrumentationRunnerArguments.notClass=io.github.nielstron.brushkin.OpenClSurveyTest
 ```
 
+The [image import corpus](tools/image-corpus/README.md) can also replay individual files on the installed debug app and compare their decoded pixels, frames and layers.
+
 To install a separate preview without replacing the normal app, build with `-PopenClPrototype=true`;
 this changes only the debug app ID/version suffix, not which filters are accelerated.
 `OpenClPrototypeTest` checks enabled GPU paths and CPU fallback;

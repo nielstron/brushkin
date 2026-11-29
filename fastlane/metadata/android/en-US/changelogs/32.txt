@@ -1,0 +1,1 @@
+Try the interactive tutorial to practice selections and layers, or reopen it from Tools. Shared images open more reliably, with better support for AVIF transparency, TIFF, WebP, PNG, GIF, BMP and 12-bit JPEG. Report an import problem without losing your drawing.

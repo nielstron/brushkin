@@ -1,0 +1,778 @@
+{
+  "entries": {
+    "01dad30678857c27b42cd7e059be2825": {
+      "expected_input_git_sha1": "627e676eaeecf7af15a0b5a58d11032982f1a116",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgb24prof.bmp",
+      "policy": "single",
+      "source_input": "q/rgb24prof.bmp",
+      "version": "2.8"
+    },
+    "02834457742e4750cfc26112403ef32a": {
+      "expected_input_git_sha1": "112aa9fe67feaaa39ceb6bb9bbec6a37a13a6d02",
+      "goldens": [
+        "1422f6e2a2449d3c0d684477add7229523d62305-pal8w126.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8w126.bmp",
+      "policy": "single",
+      "source_input": "g/pal8w126.bmp",
+      "version": "2.8"
+    },
+    "0b93da4e1641c80842e7f075f20ad563": {
+      "expected_input_git_sha1": "cb544da5b6d84e388746148f005bb4d2168d215a",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png",
+        "89292bcbb4804bf7ab9f0a46b48c3664235b96ee-fakealpha.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgb32fakealpha.bmp",
+      "policy": "alternatives",
+      "source_input": "q/rgb32fakealpha.bmp",
+      "version": "2.8"
+    },
+    "111587a4032abf6d8ad07732394d5dd8": {
+      "expected_input_git_sha1": "b868b88f20cade7755148a94b61b758a11ac9e8c",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgb24lprof.bmp",
+      "policy": "single",
+      "source_input": "q/rgb24lprof.bmp",
+      "version": "2.8"
+    },
+    "134482c3916dd256d4cc55f801d00a6a": {
+      "expected_input_git_sha1": "96b2f86680b70ca101fa80b3f305f70d0d930005",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8.bmp",
+      "policy": "single",
+      "source_input": "g/pal8.bmp",
+      "version": "2.8"
+    },
+    "135dc8d131ce4b2408819c31b8748298": {
+      "expected_input_git_sha1": "ec07d89b5b7269182518856e9e41f8688ae1c37e",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgb32-111110.bmp",
+      "policy": "single",
+      "source_input": "q/rgb32-111110.bmp",
+      "version": "2.8"
+    },
+    "1710166027c130c93d087b3df58ee489": {
+      "expected_input_git_sha1": "a2af88d87cbb042f233e1ace72d69d5fc7b7a82f",
+      "goldens": [
+        "2d8e957f1f5db00e817c85a5af9562c8e228fce4-pal8rletrns.png",
+        "a1c1fda507fe0c329b914a9ff4ea2c31044bedc6-pal8rletrns-0.png",
+        "1ede504d4e57bb6874733944294f2e65ca78c1ed-pal8rletrns-b.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/pal8rletrns.bmp",
+      "policy": "alternatives",
+      "source_input": "q/pal8rletrns.bmp",
+      "version": "2.8"
+    },
+    "18d95e36d7e62ad765e2c2ac15fb5186": {
+      "expected_input_git_sha1": "1324a40d00a417649e67f2c4eb8f23f9f7ee1c3d",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/pal8os2v2.bmp",
+      "policy": "single",
+      "source_input": "q/pal8os2v2.bmp",
+      "version": "2.8"
+    },
+    "29cce427b79fe3abf5b43f8f7a1156df": {
+      "expected_input_git_sha1": "b68321c4c1e216498056df1221362442f1735404",
+      "goldens": [
+        "92fc0f945b01407ef832a1594a0e75cc4acec5af-pal1p1.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/pal1p1.bmp",
+      "policy": "single",
+      "source_input": "q/pal1p1.bmp",
+      "version": "2.8"
+    },
+    "2c165dabce8761faf8a3639fd7372124": {
+      "expected_input_git_sha1": "d9bb0189c47f7510a11afd9240eb2796cf37dcc1",
+      "goldens": [
+        "25e542a6551acf16d58489d2d7fde3a5d423b477-rgba32.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgba32abf.bmp",
+      "policy": "single",
+      "source_input": "q/rgba32abf.bmp",
+      "version": "2.8"
+    },
+    "2c394b221b0412681a7004b2cb895baf": {
+      "expected_input_git_sha1": "051ff23589d1c5fc0f25f8fcddcc549b07cf364d",
+      "goldens": [
+        "bfeda6faedbe075d795d2c315533d0bda7d657ea-rgba16-4444.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgba16-4444.bmp",
+      "policy": "single",
+      "source_input": "q/rgba16-4444.bmp",
+      "version": "2.8"
+    },
+    "2caf7be9cfe88b65a086380bbe332e53": {
+      "expected_input_git_sha1": "a5672aebd6247351172b0f602197611554de8e1f",
+      "goldens": [
+        "188bb0499e67f93af7be88c3dc8e4c855605835b-pal4.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal4rle.bmp",
+      "policy": "single",
+      "source_input": "g/pal4rle.bmp",
+      "version": "2.8"
+    },
+    "2f786b437ce5333201ff51c4fd2edf80": {
+      "expected_input_git_sha1": "e532c89863c0ab16ecd69655235386c3ede893f0",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/pal8os2sp.bmp",
+      "policy": "single",
+      "source_input": "q/pal8os2sp.bmp",
+      "version": "2.8"
+    },
+    "3048e55ebb0bebcd4e4966d26191ee81": {
+      "expected_input_git_sha1": "4b2f8e019fe83b5afdf2665f6601edac7759af20",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8topdown.bmp",
+      "policy": "single",
+      "source_input": "g/pal8topdown.bmp",
+      "version": "2.8"
+    },
+    "3f5af5b3713f21492be88293d9679094": {
+      "expected_input_git_sha1": "95a1d2345aa1dd29cd03b29d0ea50879e24be9e3",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/pal8os2v2-16.bmp",
+      "policy": "single",
+      "source_input": "q/pal8os2v2-16.bmp",
+      "version": "2.8"
+    },
+    "4cbe6a2e5cc0b80dceb3262a2bc8e4d6": {
+      "expected_input_git_sha1": "56cb93203eccfb3bb10508a67fff5b684ac85fef",
+      "goldens": [
+        "89a433ed76b3775e5f4688bb697f326b6644c589-pal1.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal1wb.bmp",
+      "policy": "single",
+      "source_input": "g/pal1wb.bmp",
+      "version": "2.8"
+    },
+    "55b9e2c9772c6be1e1fa0a827181ec81": {
+      "expected_input_git_sha1": "14901b3882cea0679832e4f45a49f6b10034d3ce",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8os2.bmp",
+      "policy": "single",
+      "source_input": "g/pal8os2.bmp",
+      "version": "2.8"
+    },
+    "5b782e8a45dd587dbdfca404c91dba16": {
+      "expected_input_git_sha1": "983e9fa92d525819fc0aa12881686bd96eae58ff",
+      "goldens": [
+        "1bbfe175fc351d825b92a04467a466c71f12a682-pal2.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/pal2.bmp",
+      "policy": "single",
+      "source_input": "q/pal2.bmp",
+      "version": "2.8"
+    },
+    "5c4c20249ccda2111d1281517abac82c": {
+      "expected_input_git_sha1": "e87ec7addaf1ce3ab12cd8e93bf8fb75e7165904",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgb24png.bmp",
+      "policy": "single",
+      "source_input": "q/rgb24png.bmp",
+      "version": "2.8"
+    },
+    "6249949e37d0068364b7124e88cd8695": {
+      "expected_input_git_sha1": "87d73d75b84793d8366c0bdf7eba713fa80026bf",
+      "goldens": [
+        "c43698c9b15c34365e85abd4c6b86a3e52ad6310-rgb24.jpg"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgb24jpeg.bmp",
+      "policy": "single",
+      "source_input": "q/rgb24jpeg.bmp",
+      "version": "2.8"
+    },
+    "62ac37dfdae65ecdec3d89518d46a6cb": {
+      "expected_input_git_sha1": "5d57eaaea8a503668a94d43dcb62a9c840b5ca39",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/rgb32.bmp",
+      "policy": "single",
+      "source_input": "g/rgb32.bmp",
+      "version": "2.8"
+    },
+    "684d9beb65de7b1ec7deb43deef67401": {
+      "expected_input_git_sha1": "d43101490f28ae82fcdb25da2367ed066cf994cd",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8rle.bmp",
+      "policy": "single",
+      "source_input": "g/pal8rle.bmp",
+      "version": "2.8"
+    },
+    "6af5062aa3a6907e487d8c8fba238add": {
+      "expected_input_git_sha1": "6bfe47af4f72866315bed53d0f6f8591bc372ccb",
+      "goldens": [
+        "d9545840ab52d795b86041f210bc9001167af778-rgb16.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/rgb16.bmp",
+      "policy": "single",
+      "source_input": "g/rgb16.bmp",
+      "version": "2.8"
+    },
+    "79e1b05f6473e780448fbeed814fb249": {
+      "expected_input_git_sha1": "20fa9a1326bccf03c925678e561183dd46586ad7",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/rgb32bf.bmp",
+      "policy": "single",
+      "source_input": "g/rgb32bf.bmp",
+      "version": "2.8"
+    },
+    "8137a48d037df17bf6d7ff4489beeb87": {
+      "expected_input_git_sha1": "40f8bb094b55019f671adc671d42402774e6f8cd",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/rgb24.bmp",
+      "policy": "single",
+      "source_input": "g/rgb24.bmp",
+      "version": "2.8"
+    },
+    "82306b27fd938a88edc649ff7790e9df": {
+      "expected_input_git_sha1": "d5e418c2d41904a910afe101508025ab33915cdf",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgb24largepal.bmp",
+      "policy": "single",
+      "source_input": "q/rgb24largepal.bmp",
+      "version": "2.8"
+    },
+    "833528e770a8217aa5a399f093292afb": {
+      "expected_input_git_sha1": "4776f827786ad054037baa9ae27e211332a5c596",
+      "goldens": [
+        "89a433ed76b3775e5f4688bb697f326b6644c589-pal1.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal1.bmp",
+      "policy": "single",
+      "source_input": "g/pal1.bmp",
+      "version": "2.8"
+    },
+    "8ed33d6619345d6a7f5b45198d2a3833": {
+      "expected_input_git_sha1": "c54647a31a7c336ceb253275a24d65c737e65304",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8v5.bmp",
+      "policy": "single",
+      "source_input": "g/pal8v5.bmp",
+      "version": "2.8"
+    },
+    "93b882a5dd5819385fb076f0a0ddfcf1": {
+      "expected_input_git_sha1": "6300f69f0c805b27866e900f016804e508c983d8",
+      "goldens": [
+        "76efe526e5aba012c98601486a9c8488cd87ad40-rgb16-231.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgb16-231.bmp",
+      "policy": "single",
+      "source_input": "q/rgb16-231.bmp",
+      "version": "2.8"
+    },
+    "97cf55e858384c4f230ffc118be45e99": {
+      "expected_input_git_sha1": "e7632e344b26db844253fff783bca63a6fd944fb",
+      "goldens": [
+        "04a3121d24d04cc8e6917691ff9408e0f5c27e49-rgb16-565.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/rgb16-565pal.bmp",
+      "policy": "single",
+      "source_input": "g/rgb16-565pal.bmp",
+      "version": "2.8"
+    },
+    "99e94394bfa9d520a276f0aa6c68a905": {
+      "expected_input_git_sha1": "829c7c7e345cb6543affe69ce00f17b16a71ab31",
+      "goldens": [
+        "25e542a6551acf16d58489d2d7fde3a5d423b477-rgba32.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/3adcc9e20c0b6d2d665966b7e047b6f9474cef12/html/bmpsuite.html",
+      "pillow_input": "q/rgba32.bmp",
+      "policy": "single",
+      "source_input": "q/rgba32.bmp",
+      "version": "2.3"
+    },
+    "9a40c7578bb8cb87c04b985f5cc60360": {
+      "expected_input_git_sha1": "ab8815a360d315ed119604c5a60feb81bfa65625",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8-0.bmp",
+      "policy": "single",
+      "source_input": "g/pal8-0.bmp",
+      "version": "2.8"
+    },
+    "a15135ada867f1dd0f8b48a3cbf25558": {
+      "expected_input_git_sha1": "7064be31541f5669f61a5c49214a31fca7971087",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8v4.bmp",
+      "policy": "single",
+      "source_input": "g/pal8v4.bmp",
+      "version": "2.8"
+    },
+    "a4be84a8ca6e7597c1330833e1ea7d1b": {
+      "expected_input_git_sha1": "06efed7443f9bf50e6b208b1fe5e35d58663cd97",
+      "goldens": [
+        "7e5e6b494f2300988674dc021802e34b41480744-pal8w125.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8w125.bmp",
+      "policy": "single",
+      "source_input": "g/pal8w125.bmp",
+      "version": "2.8"
+    },
+    "a80851a83807cf1a009246c803e91af3": {
+      "expected_input_git_sha1": "7064be31541f5669f61a5c49214a31fca7971087",
+      "goldens": [
+        "2bfd3e650f67ec7651b686f41d1cd05b4c9cfdd1-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/3adcc9e20c0b6d2d665966b7e047b6f9474cef12/html/bmpsuite.html",
+      "pillow_input": "g/pal8v4.bmp",
+      "policy": "single",
+      "source_input": "g/pal8v4.bmp",
+      "version": "2.3"
+    },
+    "aa12ffaf7bacceee931b933da4c8d941": {
+      "expected_input_git_sha1": "466d0ba727c56a22a1d383d735170f7c5b21ab34",
+      "goldens": [
+        "20c4bb838f081ed86e207f04b664286328794119-pal1bg.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal1bg.bmp",
+      "policy": "single",
+      "source_input": "g/pal1bg.bmp",
+      "version": "2.8"
+    },
+    "b0fae64ba725390ae0f5a51684683b78": {
+      "expected_input_git_sha1": "7fd36303caea2b0aaf12469efee44ecd3cdbb5fa",
+      "goldens": [
+        "188bb0499e67f93af7be88c3dc8e4c855605835b-pal4.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal4.bmp",
+      "policy": "single",
+      "source_input": "g/pal4.bmp",
+      "version": "2.8"
+    },
+    "c04f75a033b3572a35d88a9b9907e98c": {
+      "expected_input_git_sha1": "343baa3300f331aaeabeb40d8fcd2f232393e815",
+      "goldens": [
+        "25e542a6551acf16d58489d2d7fde3a5d423b477-rgba32.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgba32h56.bmp",
+      "policy": "single",
+      "source_input": "q/rgba32h56.bmp",
+      "version": "2.8"
+    },
+    "c0d35065eb5684c1a5f996324d5600ae": {
+      "expected_input_git_sha1": "db6e4538ef84f48baf706603bd919223d372444b",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgb32h52.bmp",
+      "policy": "single",
+      "source_input": "q/rgb32h52.bmp",
+      "version": "2.8"
+    },
+    "c14d61500bf38d43b34771b4e83003a7": {
+      "expected_input_git_sha1": "c6c05e1480ccc9f14d0d2a58e569e239a99abbc6",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/rgb32bf-xbgr.bmp",
+      "policy": "single",
+      "source_input": "q/rgb32-xbgr.bmp",
+      "version": "2.8"
+    },
+    "cc260461c55ee8a54f3e4d0b8bf965c2": {
+      "expected_input_git_sha1": "0aa8de04cb4cb1f0726e0d16bd90ba288bd22773",
+      "goldens": [
+        "0e90cdc84f91f1d58e69ac67a02eab6fd907dc1b-pal8nonsquare-e.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8nonsquare.bmp",
+      "policy": "editor pixel grid, independent of physical X/Y density",
+      "source_input": "g/pal8nonsquare.bmp",
+      "version": "2.8"
+    },
+    "d6ed8024e97953f4bc91529ef2fd8d28": {
+      "expected_input_git_sha1": "b7cc2d8bf7490bf56e7b0e1e6311eedb538008f7",
+      "goldens": [
+        "92bd357980c6bd8cb6cb0a4624136c760b4e194a-pal8w124.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/pal8w124.bmp",
+      "policy": "single",
+      "source_input": "g/pal8w124.bmp",
+      "version": "2.8"
+    },
+    "e65bdb7e21a5c3225da8b8b39ff60067": {
+      "expected_input_git_sha1": "58994e92baf9812eb805c04807ca946b07f11185",
+      "goldens": [
+        "9b0c044364123ce0c527082f3460f62380b96ec5-pal4rletrns.png",
+        "b689c842aa01a7d24c6bcad01bf1864a72e15544-pal4rletrns-0.png",
+        "9befa575fa40bc5c4e2052ff40dd3f7d23c9674f-pal4rletrns-b.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/pal4rletrns.bmp",
+      "policy": "alternatives",
+      "source_input": "q/pal4rletrns.bmp",
+      "version": "2.8"
+    },
+    "e784e40910612ffd659384ae72306518": {
+      "expected_input_git_sha1": "8673e9740bef6f23bbb24e584c7585b3290b6662",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/pal8offs.bmp",
+      "policy": "single",
+      "source_input": "q/pal8offs.bmp",
+      "version": "2.8"
+    },
+    "e7f7174a4ab82a9efc28e76738d56c0a": {
+      "expected_input_git_sha1": "102e971dd320eeaf54fbe4811bc76c95c1a1c05a",
+      "goldens": [
+        "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/rgb24pal.bmp",
+      "policy": "single",
+      "source_input": "g/rgb24pal.bmp",
+      "version": "2.8"
+    },
+    "f62ee13095cdd55c18c718e063e046ad": {
+      "expected_input_git_sha1": "c03a27975af9fb04c687057af4bd18dc9cd649f2",
+      "goldens": [
+        "04a3121d24d04cc8e6917691ff9408e0f5c27e49-rgb16-565.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "g/rgb16-565.bmp",
+      "policy": "single",
+      "source_input": "g/rgb16-565.bmp",
+      "version": "2.8"
+    },
+    "f9ac82a0bb4be51815f0a58391768ef0": {
+      "expected_input_git_sha1": "93b8187ca1351aa20edad1a8c1da1c8a1bf74631",
+      "goldens": [
+        "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png"
+      ],
+      "page": "https://github.com/jsummers/bmpsuite/blob/555e43af40c330249234279b6d2bc6162370a2f0/html/bmpsuite.html",
+      "pillow_input": "q/pal8oversizepal.bmp",
+      "policy": "single",
+      "source_input": "q/pal8oversizepal.bmp",
+      "version": "2.8"
+    }
+  },
+  "goldens": {
+    "04a3121d24d04cc8e6917691ff9408e0f5c27e49-rgb16-565.png": {
+      "bytes": 1297,
+      "mode": "RGB",
+      "sha256": "a4acf8e76d21035abe8ec2164e55dd211a3d6706d35194dc88f64ee475adb7b8",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/rgb16-565.png"
+    },
+    "0e90cdc84f91f1d58e69ac67a02eab6fd907dc1b-pal8nonsquare-e.png": {
+      "bytes": 2513,
+      "mode": "P",
+      "sha256": "7dfcb1390ad3b134c9dbe92018f8849b446b83ff8938df174869b19ba6c50399",
+      "size": [
+        127,
+        32
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal8nonsquare-e.png"
+    },
+    "1422f6e2a2449d3c0d684477add7229523d62305-pal8w126.png": {
+      "bytes": 3714,
+      "mode": "P",
+      "sha256": "c87e1207349439b93dc270ad020a2ffceaef19896de3fc00bc75a1a2a1ceb3db",
+      "size": [
+        126,
+        63
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal8w126.png"
+    },
+    "188bb0499e67f93af7be88c3dc8e4c855605835b-pal4.png": {
+      "bytes": 1428,
+      "mode": "P",
+      "sha256": "e2afc159845497b69c8873e3fdfd45245fc6c21aba8c084d18b30bd6e50de41d",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal4.png"
+    },
+    "1bbfe175fc351d825b92a04467a466c71f12a682-pal2.png": {
+      "bytes": 961,
+      "mode": "L",
+      "sha256": "80ab9d6c8a9d9357537727b2e43e86f634b64e702eae2039f0b4448a966456ad",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal2.png"
+    },
+    "1ede504d4e57bb6874733944294f2e65ca78c1ed-pal8rletrns-b.png": {
+      "bytes": 3715,
+      "mode": "P",
+      "sha256": "b6200087c3868af0837c778d1c2593ee171989acead271bbdb5d9ffe46a2602e",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal8rletrns-b.png"
+    },
+    "20c4bb838f081ed86e207f04b664286328794119-pal1bg.png": {
+      "bytes": 604,
+      "mode": "P",
+      "sha256": "5e31fa68ff165230a7f4cfc1d6d93afb16a0bc7eadef0a475540db4aed22dc97",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal1bg.png"
+    },
+    "25e542a6551acf16d58489d2d7fde3a5d423b477-rgba32.png": {
+      "bytes": 1229,
+      "mode": "RGBA",
+      "sha256": "f4694c8de5743247f48687d319333e5343e1324ccc0e5ea5a20ea8c5ad765de3",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/3adcc9e20c0b6d2d665966b7e047b6f9474cef12/html/rgba32.png"
+    },
+    "2bfd3e650f67ec7651b686f41d1cd05b4c9cfdd1-pal8.png": {
+      "bytes": 3772,
+      "mode": "P",
+      "sha256": "d06ff840a63e5733f45b9ef4aa1b85103ff6fd6b50df4f48f24a9a9e5a2aa98b",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/3adcc9e20c0b6d2d665966b7e047b6f9474cef12/html/pal8.png"
+    },
+    "2d8e957f1f5db00e817c85a5af9562c8e228fce4-pal8rletrns.png": {
+      "bytes": 3793,
+      "mode": "P",
+      "sha256": "4637219fca7cab827638a96c476b4e57c5474a753a08d08e7952edf53db78a90",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal8rletrns.png"
+    },
+    "6dd996162a38748d5d1c0158d6eeb7870ff3a5ed-pal8.png": {
+      "bytes": 3772,
+      "mode": "P",
+      "sha256": "7c4370acac22503fe9eee5077db2d303b5b55980814f55fd5ae4edb3a7a0ad50",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal8.png"
+    },
+    "76efe526e5aba012c98601486a9c8488cd87ad40-rgb16-231.png": {
+      "bytes": 2643,
+      "mode": "P",
+      "sha256": "d818be165ce59339003db455e1677bef0b793ad723826835a9196a9c9db7a7b6",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/rgb16-231.png"
+    },
+    "7e5e6b494f2300988674dc021802e34b41480744-pal8w125.png": {
+      "bytes": 3628,
+      "mode": "P",
+      "sha256": "8620f1269eccde2acea8527bff83bd9fa39b14488ea30b69a05fa29a252e31c3",
+      "size": [
+        125,
+        62
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal8w125.png"
+    },
+    "86a9c945b0bfe98d71fb50f86f11434bea521882-rgb24.png": {
+      "bytes": 1072,
+      "mode": "RGB",
+      "sha256": "f5c2f558b757919ef82c54f15310447ac87852f3b79ea31535e7d5f3330e8bef",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/rgb24.png"
+    },
+    "89292bcbb4804bf7ab9f0a46b48c3664235b96ee-fakealpha.png": {
+      "bytes": 1181,
+      "mode": "RGBA",
+      "sha256": "566a9cf6481b3aa0f43553b65bfd91a31a0c75284dcbe3500c808b83afe6709f",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/fakealpha.png"
+    },
+    "89a433ed76b3775e5f4688bb697f326b6644c589-pal1.png": {
+      "bytes": 586,
+      "mode": "1",
+      "sha256": "dee98072e0574015ca68342ff5a03f799494014484ec19f19b965d31e9be0f13",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal1.png"
+    },
+    "92bd357980c6bd8cb6cb0a4624136c760b4e194a-pal8w124.png": {
+      "bytes": 3585,
+      "mode": "P",
+      "sha256": "633162438759ec7e3c9c4da8a235c655e2cbc310058af6b66318dd49ea385500",
+      "size": [
+        124,
+        61
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal8w124.png"
+    },
+    "92fc0f945b01407ef832a1594a0e75cc4acec5af-pal1p1.png": {
+      "bytes": 124,
+      "mode": "P",
+      "sha256": "c040284237e9ad0fbf2a918a79e7a96533287cf59ef3f4fb24b62b6056397195",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal1p1.png"
+    },
+    "9b0c044364123ce0c527082f3460f62380b96ec5-pal4rletrns.png": {
+      "bytes": 1465,
+      "mode": "P",
+      "sha256": "1f2e59f5278efd611a69e58a2eeda859d5b52cef2f804ae47bc5133041d28f81",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal4rletrns.png"
+    },
+    "9befa575fa40bc5c4e2052ff40dd3f7d23c9674f-pal4rletrns-b.png": {
+      "bytes": 1362,
+      "mode": "P",
+      "sha256": "41b2577b43058305d35938a25e81f6f7d4ab8e7018b7275d1c63622e3f7f3b4f",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal4rletrns-b.png"
+    },
+    "a1c1fda507fe0c329b914a9ff4ea2c31044bedc6-pal8rletrns-0.png": {
+      "bytes": 3776,
+      "mode": "P",
+      "sha256": "60dafce92378f1258809a8ee40271cdb17966f512be2d4149ab4cbe11c1c7951",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal8rletrns-0.png"
+    },
+    "b689c842aa01a7d24c6bcad01bf1864a72e15544-pal4rletrns-0.png": {
+      "bytes": 1441,
+      "mode": "P",
+      "sha256": "00fac558640f726f819ce926c904e718af44e39c80590b889e8858ef1bce6dbb",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/pal4rletrns-0.png"
+    },
+    "bfeda6faedbe075d795d2c315533d0bda7d657ea-rgba16-4444.png": {
+      "bytes": 1093,
+      "mode": "RGBA",
+      "sha256": "3b097c71fc9c19889d82633398879388a68254806b41c456fdb07f45da8213be",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/rgba16-4444.png"
+    },
+    "c43698c9b15c34365e85abd4c6b86a3e52ad6310-rgb24.jpg": {
+      "bytes": 2319,
+      "mode": "RGB",
+      "sha256": "8da750311581f3f343536c214db39150aa812bc8ec0de0cd41bcab9d5e9660d5",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/rgb24.jpg"
+    },
+    "d9545840ab52d795b86041f210bc9001167af778-rgb16.png": {
+      "bytes": 1177,
+      "mode": "RGB",
+      "sha256": "1b4209305ba347e3f4abfee13e5a63254428c484d6be34458e72807eeca5f213",
+      "size": [
+        127,
+        64
+      ],
+      "url": "https://raw.githubusercontent.com/jsummers/bmpsuite/555e43af40c330249234279b6d2bc6162370a2f0/html/rgb16.png"
+    }
+  }
+}

@@ -122,6 +122,25 @@ class NativeExportTest {
         source.recycle();decoded.recycle()
     }
 
+    @Test fun staleExifFromAnOlderProjectDoesNotPreventExport() {
+        // A valid primary directory whose EXIF subdirectory points beyond the end of the block.
+        val tiff = java.nio.ByteBuffer.allocate(26).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putShort(0x4949); putShort(42); putInt(8)
+            putShort(1); putShort(0x8769.toShort()); putShort(4); putInt(1); putInt(100); putInt(0)
+        }.array()
+        val source = image()
+        try {
+            val options = ImageExportOptions(format = ImageFormat.WEBP, saveExif = true, saveThumbnail = false, saveXmp = true)
+            val xmp = "<x:xmpmeta/>".toByteArray()
+            val exported = addExportMetadata(options.encode(source), source, options, ExportMetadata(exif = tiff, xmp = xmp), null, Color.WHITE)
+            val metadata = ExportMetadata.read(exported)
+            assertNull(metadata.exif)
+            assertArrayEquals(xmp, metadata.xmp)
+        } finally {
+            source.recycle()
+        }
+    }
+
     @Test fun metadataSurvivesProjectSave() {
         val source=image();val layer=io.github.nielstron.brushkin.engine.Layer(name="Layer",pixels=io.github.nielstron.brushkin.engine.TiledBitmap.fromBitmap(source))
         val meta=ExportMetadata(xmp="<test/>".toByteArray(),comment="Project Ω",resolution=300)

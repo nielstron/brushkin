@@ -44,6 +44,9 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.School
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.CreateNewFolder
 import androidx.compose.material.icons.rounded.Delete
@@ -65,6 +68,7 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
@@ -74,6 +78,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -99,7 +104,7 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Sheets(vm: EditorViewModel, info: DocInfo, files: FileActions) {
+fun Sheets(vm: EditorViewModel, info: DocInfo, files: FileActions?, onDismissTour: () -> Unit) {
     if (vm.sheet == Sheet.NONE) return
     val state = rememberModalBottomSheetState(skipPartiallyExpanded = vm.sheet != Sheet.OPTIONS)
     ModalBottomSheet(
@@ -109,15 +114,17 @@ fun Sheets(vm: EditorViewModel, info: DocInfo, files: FileActions) {
         dragHandle = { SheetHandle() },
         scrimColor = Color.Black.copy(alpha = 0.35f),
     ) {
-        Column(Modifier.navigationBarsPadding()) {
-            when (vm.sheet) {
-                Sheet.TOOLS -> ToolsSheet(vm)
-                Sheet.OPTIONS -> OptionsSheet(vm)
-                Sheet.COLOR -> ColorSheet(vm)
-                Sheet.LAYERS -> LayersSheet(vm, info)
-                Sheet.INSERT -> InsertSheet(vm, files)
-                Sheet.HISTORY -> HistorySheet(vm, info)
-                Sheet.NONE -> {}
+        TourHost(vm.liveTour, onDismissTour, Modifier.fillMaxWidth()) {
+            Column(Modifier.navigationBarsPadding()) {
+                when (vm.sheet) {
+                    Sheet.TOOLS -> ToolsSheet(vm, files?.let { it::reportBug })
+                    Sheet.OPTIONS -> OptionsSheet(vm)
+                    Sheet.COLOR -> ColorSheet(vm)
+                    Sheet.LAYERS -> LayersSheet(vm, info)
+                    Sheet.INSERT -> if (files != null) InsertSheet(vm, files)
+                    Sheet.HISTORY -> HistorySheet(vm, info)
+                    Sheet.NONE -> {}
+                }
             }
         }
     }
@@ -130,31 +137,66 @@ private const val TOOLS_SHOWN = 8
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ToolsSheet(vm: EditorViewModel) {
+private fun ToolsSheet(vm: EditorViewModel, onReportBug: (() -> Unit)?) {
     val expanded = remember { mutableStateListOf<ToolGroup>() }
     val assigned = vm.dockTools[vm.toolPickerSlot]
+    var query by rememberSaveable { mutableStateOf("") }
+    val words = remember(query) { query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() } }
+    fun matches(label: String, details: String = ""): Boolean {
+        val searchable = "$label $details ${KEYWORDS[label].orEmpty()}"
+        return words.all { searchable.contains(it, ignoreCase = true) }
+    }
+    val tools = Tool.entries.filter { matches(it.label, "${it.group.label} ${it.filter.orEmpty()}") }
+    val showTour = vm.liveTour == null && matches("Guided tour")
+    val showReport = onReportBug != null && matches("Report bug")
     Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(bottom = 16.dp)) {
-        Text("Tools", color = Ui.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(4.dp, 0.dp, 4.dp, 4.dp))
-        Text(
+        Text("Tools", color = Ui.text, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.padding(start = 4.dp))
+        OutlinedTextField(
+            value = query, onValueChange = { query = it }, singleLine = true,
+            label = { Text("Search tools") },
+            leadingIcon = { Icon(Icons.Rounded.Search, null) },
+            trailingIcon = if (query.isEmpty()) null else {
+                { IconButton(onClick = { query = "" }) { Icon(Icons.Rounded.Close, "Clear search") } }
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+        if (showTour || showReport) FlowRow(
+            modifier = Modifier.padding(vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (showTour) Chip("Guided tour", selected = false, icon = Icons.Rounded.School) {
+                vm.sheet = Sheet.NONE
+                vm.startGuidedTour()
+            }
+            if (showReport) Chip("Report bug", selected = false, icon = Icons.Rounded.BugReport) {
+                vm.sheet = Sheet.NONE
+                onReportBug?.invoke()
+            }
+        }
+        if (tools.isEmpty() && !showTour && !showReport) Text(
+            "No matching tools", color = Ui.muted, modifier = Modifier.padding(12.dp),
+        )
+        if (words.isEmpty()) Text(
             if (vm.favorites.isEmpty()) "Long-press a tool to add it to the toolbar" else "Long-press a tool to add it to or remove it from the toolbar",
             color = Ui.muted, fontSize = 12.sp, modifier = Modifier.padding(horizontal = 4.dp),
         )
-        if (vm.favorites.isNotEmpty()) {
+        if (words.isEmpty() && vm.favorites.isNotEmpty()) {
             SectionLabel("Favorites", Modifier.padding(start = 4.dp, top = 14.dp, bottom = 8.dp))
-            ToolGrid(vm, vm.favorites.toList())
+            ToolGrid(vm, vm.favorites.toList(), favorites = true)
         }
         for (g in ToolGroup.entries) {
-            val all = Tool.entries.filter { it.group == g }
-            val open = g in expanded || all.size <= TOOLS_SHOWN
+            val all = tools.filter { it.group == g }
+            if (all.isEmpty()) continue
+            val open = words.isNotEmpty() || g in expanded || all.size <= TOOLS_SHOWN
             // The most used tools (and the current one), kept in their usual order.
-            val shown = if (open) all else {
+            val shown = if (open || (vm.liveTour?.step == TourStep.ELLIPSE && g == ToolGroup.SELECT)) all else {
                 val top = all.sortedByDescending { vm.toolUses(it) }.take(TOOLS_SHOWN).toMutableSet()
                 if (assigned in all && assigned !in top) { top.remove(top.minBy { vm.toolUses(it) }); top.add(assigned) }
                 all.filter { it in top }
             }
             Row(Modifier.fillMaxWidth().padding(start = 4.dp, top = 14.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                 SectionLabel(g.label, Modifier.weight(1f))
-                if (all.size > TOOLS_SHOWN) Text(
+                if (words.isEmpty() && all.size > TOOLS_SHOWN) Text(
                     if (g in expanded) "Show fewer" else "Show all ${all.size}", color = Ui.accent, fontSize = 12.sp,
                     modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable { if (!expanded.remove(g)) expanded.add(g) }.padding(horizontal = 8.dp, vertical = 4.dp),
                 )
@@ -166,12 +208,13 @@ private fun ToolsSheet(vm: EditorViewModel) {
 
 @OptIn(ExperimentalLayoutApi::class, androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun ToolGrid(vm: EditorViewModel, tools: List<Tool>) {
+private fun ToolGrid(vm: EditorViewModel, tools: List<Tool>, favorites: Boolean = false) {
     FlowRow(maxItemsInEachRow = 4, horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         for (t in tools) {
             val active = vm.dockTools[vm.toolPickerSlot] == t
             Box(
-                Modifier.weight(1f).height(72.dp).clip(RoundedCornerShape(14.dp)).background(if (active) Ui.accent else Ui.panel2)
+                Modifier.weight(1f).height(72.dp).then(if (!favorites && t == Tool.ELLIPSE_SELECT) Modifier.tourTarget(TourTarget.ELLIPSE) else Modifier)
+                    .clip(RoundedCornerShape(14.dp)).background(if (active) Ui.accent else Ui.panel2)
                     .combinedClickable(onClick = { vm.sheet = Sheet.NONE; vm.pickTool(t, vm.toolPickerSlot) }, onLongClick = { vm.toggleFavorite(t) }),
             ) {
                 Column(Modifier.align(Alignment.Center), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -565,7 +608,7 @@ private fun LayersSheet(vm: EditorViewModel, info: DocInfo) {
         }
         Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
-                Modifier.weight(1f).height(52.dp).clip(RoundedCornerShape(14.dp)).background(Ui.accent).clickable { e.addLayer() },
+                Modifier.weight(1f).height(52.dp).tourTarget(TourTarget.NEW_LAYER).clip(RoundedCornerShape(14.dp)).background(Ui.accent).clickable { e.addLayer() },
                 horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically,
             ) { Icon(Icons.Rounded.Add, null, tint = Ui.onAccent); Spacer(Modifier.width(6.dp)); Text("New layer", color = Ui.onAccent, fontWeight = FontWeight.SemiBold) }
             SquareAction(Icons.Rounded.CreateNewFolder, "New layer group") { e.addGroup() }

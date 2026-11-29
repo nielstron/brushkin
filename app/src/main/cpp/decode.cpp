@@ -161,15 +161,15 @@ static int gifCount(const std::vector<unsigned char> &b) {
   }
   return -1;
 }
-extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeDecode_gif(JNIEnv *env, jobject,
-                                                          jbyteArray encoded) {
+static jobjectArray decodeGif(JNIEnv *env, jbyteArray encoded, bool stillOnly) {
   auto b = input(env, encoded);
   int count = gifCount(b);
   if (count < 1) {
     failure(env, "Invalid GIF animation");
     return nullptr;
   }
+  if (stillOnly && count != 1)
+    return nullptr;
   int w = b[6] | (b[7] << 8), h = b[8] | (b[9] << 8);
   if (!budget(env, w, h, count))
     return nullptr;
@@ -272,6 +272,17 @@ Java_io_github_nielstron_brushkin_export_NativeDecode_gif(JNIEnv *env, jobject,
   DGifCloseFile(gif, &error);
   return out;
 }
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_io_github_nielstron_brushkin_export_NativeDecode_gif(JNIEnv *env, jobject,
+                                                          jbyteArray encoded) {
+  return decodeGif(env, encoded, false);
+}
+extern "C" JNIEXPORT jobjectArray JNICALL
+Java_io_github_nielstron_brushkin_export_NativeDecode_gifStill(JNIEnv *env, jobject,
+                                                               jbyteArray encoded) {
+  return decodeGif(env, encoded, true);
+}
+
 struct JpegReadError {
   jpeg_error_mgr pub;
   jmp_buf jump;
@@ -318,18 +329,38 @@ Java_io_github_nielstron_brushkin_export_NativeDecode_jpeg(JNIEnv *env, jobject,
   }
   jpeg_start_decompress(&c);
   int w = c.output_width, h = c.output_height;
-  std::vector<jint> pixels(w * h + 2);
-  pixels[0] = w;
-  pixels[1] = h;
-  std::vector<unsigned char> row(w * c.output_components);
+  auto pixels = env->NewIntArray(w * h + 2);
+  if (!pixels) {
+    jpeg_destroy_decompress(&c);
+    return nullptr;
+  }
+  const jint dimensions[] = {w, h};
+  env->SetIntArrayRegion(pixels, 0, 2, dimensions);
+
+  // Keep scanline storage in libjpeg's pool so its error handler can free
+  // partial decodes, including a failure in jpeg_finish_decompress().
+  auto common = reinterpret_cast<j_common_ptr>(&c);
+  const int samples = w * c.output_components;
+  auto row = static_cast<JSAMPROW>(c.mem->alloc_large(common, JPOOL_IMAGE, samples));
+  auto argb = static_cast<jint *>(c.mem->alloc_large(common, JPOOL_IMAGE, w * sizeof(jint)));
+  J12SAMPROW wide = nullptr;
+  if (c.data_precision > 8 && c.data_precision <= 12)
+    wide = static_cast<J12SAMPROW>(c.mem->alloc_large(common, JPOOL_IMAGE, samples * sizeof(J12SAMPLE)));
+
   while (c.output_scanline < c.output_height) {
     int y = c.output_scanline;
-    JSAMPROW rows = row.data();
-    jpeg_read_scanlines(&c, &rows, 1);
+    if (wide) {
+      jpeg12_read_scanlines(&c, &wide, 1);
+      const int peak = (1 << c.data_precision) - 1;
+      for (int i = 0; i < samples; i++)
+        row[i] = (wide[i] * 255 + peak / 2) / peak;
+    } else {
+      jpeg_read_scanlines(&c, &row, 1);
+    }
     for (int x = 0; x < w; x++) {
       int r, g, b;
       if (cmyk) {
-        auto p = row.data() + x * 4;
+        auto p = row + x * 4;
         if (c.saw_Adobe_marker) {
           r = (p[0] * p[3] + 127) / 255;
           g = (p[1] * p[3] + 127) / 255;
@@ -344,10 +375,11 @@ Java_io_github_nielstron_brushkin_export_NativeDecode_jpeg(JNIEnv *env, jobject,
         g = row[x * 3 + 1];
         b = row[x * 3 + 2];
       }
-      pixels[y * w + x + 2] = 0xff000000u | (r << 16) | (g << 8) | b;
+      argb[x] = 0xff000000u | (r << 16) | (g << 8) | b;
     }
+    env->SetIntArrayRegion(pixels, 2 + y * w, w, argb);
   }
   jpeg_finish_decompress(&c);
   jpeg_destroy_decompress(&c);
-  return integers(env, pixels);
+  return pixels;
 }

@@ -1,0 +1,44 @@
+--- dgif_lib.c
++++ dgif_lib.c
+@@ -823,8 +823,10 @@
+ 	}
+ 	BitsPerPixel = CodeSize;
+ 
+-	/* this can only happen on a severely malformed GIF */
+-	if (BitsPerPixel > 8) {
++	/* An initial width of up to 11 leaves room for the clear and end
++	 * codes in the 12-bit dictionary. Some cameras use this with
++	 * an ordinary 256-entry palette. */
++	if (BitsPerPixel > LZ_BITS - 1) {
+ 		GifFile->Error =
+ 		    D_GIF_ERR_READ_FAILED; /* somewhat bogus error code */
+ 		return GIF_ERROR;          /* Failed to read Code size. */
+@@ -912,6 +914,10 @@
+ 			if (CrntCode < ClearCode) {
+ 				/* This is simple - its pixel scalar, so add it
+ 				 * to output: */
++				if (CrntCode > 255) {
++					GifFile->Error = D_GIF_ERR_IMAGE_DEFECT;
++					return GIF_ERROR;
++				}
+ 				Line[i++] = CrntCode;
+ 			} else {
+ 				/* Its a code to needed to be traced: trace the
+@@ -958,7 +964,7 @@
+ 					CrntPrefix = Prefix[CrntPrefix];
+ 				}
+ 				if (StackPtr >= LZ_MAX_CODE ||
+-				    CrntPrefix > LZ_MAX_CODE) {
++				    CrntPrefix > 255) {
+ 					GifFile->Error = D_GIF_ERR_IMAGE_DEFECT;
+ 					return GIF_ERROR;
+ 				}
+@@ -1286,7 +1292,7 @@
+ 					return (GIF_ERROR);
+ 				}
+ 			}
+-			for (;;) {
++			while (ExtData != NULL) {
+ 				if (DGifGetExtensionNext(GifFile, &ExtData) ==
+ 				    GIF_ERROR) {
+ 					return (GIF_ERROR);

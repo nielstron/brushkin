@@ -31,21 +31,26 @@ import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 @Composable
-fun SaveMenuDialog(close: () -> Unit, open: (String) -> Unit) {
+internal fun SaveMenuDialog(close: () -> Unit, tour: LiveTour? = null, onDismissTour: () -> Unit = close, open: ((String) -> Unit)? = null) {
     AlertDialog(onDismissRequest = close, containerColor = Ui.panel, title = { Text("Save") },
-        text = { Column {
-            for ((label, action, icon) in listOf(
-                Triple("Save as…", "save-project", Icons.Rounded.SaveAs),
-                Triple("Export image…", "export-image", Icons.Rounded.Image),
-                Triple("Export as sticker…", "export-sticker", Icons.AutoMirrored.Rounded.StickyNote2),
-            )) {
-                Row(Modifier.fillMaxWidth().clickable { open(action) }.padding(vertical = 16.dp),
-                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Icon(icon, null, tint = Ui.text)
-                    Text(label, color = Ui.text)
+        text = {
+            TourHost(tour, onDismissTour, Modifier.fillMaxWidth(), inlineCard = true) {
+                Column {
+                    for ((label, action, icon) in listOf(
+                        Triple("Save as…", "save-project", Icons.Rounded.SaveAs),
+                        Triple("Export image…", "export-image", Icons.Rounded.Image),
+                        Triple("Export as sticker…", "export-sticker", Icons.AutoMirrored.Rounded.StickyNote2),
+                    )) {
+                        val target = if (action == "save-project") Modifier.tourTarget(TourTarget.SAVE_AS) else Modifier
+                        Row(Modifier.fillMaxWidth().then(target).clickable(enabled = open != null) { open?.invoke(action) }.padding(vertical = 16.dp),
+                            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                            Icon(icon, null, tint = Ui.text)
+                            Text(label, color = Ui.text)
+                        }
+                    }
                 }
             }
-        } }, confirmButton = { TextButton(onClick = close) { Text("Close") } })
+        }, confirmButton = { TextButton(onClick = close) { Text("Close") } })
 }
 
 @Composable

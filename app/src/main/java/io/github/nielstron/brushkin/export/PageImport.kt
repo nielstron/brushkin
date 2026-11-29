@@ -66,10 +66,10 @@ object PageImport {
     )
 
     /** A file waiting for the user's choices. */
-    class Pending(val source: Source, val name: String, val insert: Boolean)
+    class Pending(val source: Source, val name: String, val insert: Boolean, val uri: android.net.Uri)
 
     /** An encrypted PDF waiting for its password; [wrong] after a wrong one. */
-    class Locked(val data: ByteArray, val name: String, val insert: Boolean, val wrong: Boolean)
+    class Locked(val data: ByteArray, val name: String, val insert: Boolean, val wrong: Boolean, val uri: android.net.Uri)
 
     /** The PDF is encrypted; ask for its password and probe again. */
     class PasswordRequired(val wrong: Boolean) : Exception(if (wrong) "wrong password" else "the PDF is password-protected")

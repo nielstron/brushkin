@@ -1,0 +1,427 @@
+{
+  "cases": [
+    {
+      "id": "webp-exif-tiff",
+      "path": "app/src/androidTest/assets/decoder/exif-tiff.webp",
+      "sha256": "6a7e31c770042aaf720972d4a0419be5e5785ad87cbf53e75a0d692bcf878462",
+      "width": 3,
+      "height": 2,
+      "layers": 1,
+      "warning": false,
+      "resolution": 300,
+      "samples": [
+        [0, 0, 0, "ffff0000", 0],
+        [0, 2, 1, "ffff00ff", 0]
+      ]
+    },
+    {
+      "id": "webp-exif-jpeg-preamble",
+      "path": "app/src/androidTest/assets/decoder/exif-prefixed.webp",
+      "sha256": "f516b06e6fa6e2a5f98fb824d63184abba4701f2713c3458c5a5dc0411c2740a",
+      "filename": "shared.jpg",
+      "width": 3,
+      "height": 2,
+      "layers": 1,
+      "warning": false,
+      "resolution": 300,
+      "samples": [
+        [0, 0, 0, "ffff0000", 0],
+        [0, 2, 1, "ffff00ff", 0]
+      ],
+      "note": "A clipboard or browser may supply a JPEG filename for WebP bytes."
+    },
+    {
+      "id": "webp-exif-rotation",
+      "path": "tools/image-corpus/fixtures/webp-exif-orientation-6.webp",
+      "sha256": "2be407d9c6d3dab8b67276c857ac0cb33b8a42ecde3fa08987295dd49f0005de",
+      "width": 2,
+      "height": 3,
+      "layers": 1,
+      "resolution": 300,
+      "warning": false,
+      "samples": [
+        [0, 0, 0, "ffffff00", 0],
+        [0, 1, 0, "ffff0000", 0],
+        [0, 0, 2, "ffff00ff", 0],
+        [0, 1, 2, "ff0000ff", 0]
+      ],
+      "source": "Derived from exif-tiff.webp by setting TIFF orientation to 6 (rotate clockwise). Display-space corners were verified with Pillow."
+    },
+    {
+      "id": "webp-prefixed-exif-rotation",
+      "path": "tools/image-corpus/fixtures/webp-prefixed-exif-orientation-6.webp",
+      "sha256": "9f64f7dddfddab5c78460c43c31cda684a5b00118d4a039e012e2a314a5239bc",
+      "width": 2,
+      "height": 3,
+      "layers": 1,
+      "resolution": 300,
+      "warning": false,
+      "samples": [
+        [0, 0, 0, "ffffff00", 0],
+        [0, 1, 0, "ffff0000", 0],
+        [0, 0, 2, "ffff00ff", 0],
+        [0, 1, 2, "ff0000ff", 0]
+      ],
+      "source": "Same encoded pixels and orientation 6 as webp-exif-rotation. Its EXIF chunk begins with the six-byte JPEG APP1 preamble.",
+      "regression": "The Android 15 preview previously opened this file in coded orientation. After the import fix, both this case and its bare-TIFF control rotate correctly."
+    },
+    {
+      "id": "webp-invalid-ifd",
+      "path": "tools/image-corpus/fixtures/webp-bad-ifd.webp",
+      "sha256": "48eb91e8e025c1eb1e3fa7c104586a82e7d71be36cd5b2792f018e9619386331",
+      "width": 3,
+      "height": 2,
+      "layers": 1,
+      "warning": true,
+      "resolution": 72,
+      "samples": [
+        [0, 0, 0, "ffff0000", 0],
+        [0, 2, 1, "ffff00ff", 0]
+      ],
+      "source": "Derived from exif-tiff.webp by changing the first IFD offset to 100 (outside its EXIF chunk)."
+    },
+    {
+      "id": "unreadable-share",
+      "path": "tools/image-corpus/fixtures/unreadable-image.txt",
+      "sha256": "f3b4da6e8546b91c39525d4ddd1f4bec54a2e867427bf9dc12a5f353e88f7d40",
+      "filename": "shared.jpg",
+      "reject": true,
+      "note": "A non-image shared with an image filename must produce a clean import error."
+    },
+    {
+      "id": "gif-frame-disposal",
+      "path": "app/src/androidTest/assets/decoder/disposal.gif",
+      "sha256": "8ad1807e8cf95023f32b91053beb8318e172f385a029c70ef1c0b33d37143316",
+      "width": 40,
+      "height": 24,
+      "layers": 4,
+      "loops": 3,
+      "durations": [120, 250, 70, 180],
+      "samples": [
+        [0, 0, 10, "ffff0000", 0],
+        [0, 0, 0, "00000000", 0],
+        [1, 8, 10, "ff008000", 0],
+        [1, 0, 10, "ffff0000", 0],
+        [1, 0, 0, "00000000", 0],
+        [2, 16, 10, "ff0000ff", 0],
+        [2, 8, 10, "00000000", 0],
+        [2, 0, 0, "00000000", 0],
+        [3, 24, 10, "ffffff00", 0],
+        [3, 16, 10, "00000000", 0],
+        [3, 0, 0, "00000000", 0]
+      ]
+    },
+    {
+      "id": "webp-frame-disposal",
+      "path": "app/src/androidTest/assets/decoder/disposal.webp",
+      "sha256": "a54e22c1ae6ca6be16a4a9efb7f28359d23c7629b5f82ca0588fd6f31dd7dd93",
+      "width": 40,
+      "height": 24,
+      "layers": 4,
+      "loops": 3,
+      "durations": [120, 250, 70, 180],
+      "samples": [
+        [0, 0, 10, "ffff0000", 0],
+        [0, 0, 0, "80204080", 0],
+        [1, 8, 10, "ff008000", 0],
+        [1, 0, 10, "00000000", 0],
+        [1, 0, 0, "80204080", 0],
+        [2, 16, 10, "ff0000ff", 0],
+        [2, 8, 10, "00000000", 0],
+        [2, 0, 0, "80204080", 0],
+        [3, 24, 10, "ffffff00", 0],
+        [3, 16, 10, "00000000", 0],
+        [3, 0, 0, "80204080", 0]
+      ]
+    },
+    {
+      "id": "tiff-three-pages",
+      "path": "app/src/androidTest/assets/tiff/pages.tif",
+      "sha256": "899f83c3dd4f9518f9135265c0d48da669a8f7e02ca853290ed09c85558a6c76",
+      "width": 40,
+      "height": 30,
+      "layers": 3,
+      "names": ["Page 3", "Page 2", "Page 1"],
+      "visible": [false, false, true],
+      "samples": [
+        [0, 1, 1, "ff0000ff", 0],
+        [1, 1, 1, "ff00ff00", 0],
+        [2, 1, 1, "ffff0000", 0]
+      ]
+    },
+    {
+      "id": "tiff-orientation-6",
+      "path": "tools/image-corpus/fixtures/tiff-g4-orientation-6.tif",
+      "sha256": "85d5f7ef5017da97d314b586b8fe3439d2fd8723790b39b94cb6742d121b6dec",
+      "width": 23,
+      "height": 13,
+      "layers": 1,
+      "samples": [
+        [0, 2, 2, "ffffffff", 0],
+        [0, 17, 3, "ff000000", 0],
+        [0, 2, 11, "ff000000", 0],
+        [0, 15, 11, "ffffffff", 0]
+      ],
+      "source": "Original two-rectangle bilevel chart. The coded 13×23 image uses CCITT Group 4 and TIFF orientation 6 (rotate clockwise).",
+      "regression": "The Android 15 preview previously returned the coded 13×23 shape. The orientation fix produces a 23×13 image with the expected corner pixels."
+    },
+    {
+      "id": "png-partial-alpha",
+      "path": "app/src/androidTest/assets/decoder/webp-0.png",
+      "sha256": "e8b91f83fa28f1b3c77dc383d3c0acc8b23e1dcd3233853de696b2927514a426",
+      "width": 40,
+      "height": 24,
+      "layers": 1,
+      "samples": [
+        [0, 0, 0, "80204080", 0],
+        [0, 0, 10, "ffff0000", 0],
+        [0, 18, 12, "00000000", 0]
+      ]
+    },
+    {
+      "id": "png-16bit-linear-shadows",
+      "path": "tools/image-corpus/fixtures/png-16bit-linear-gray.png",
+      "sha256": "26b5ab3019401b9311e16d08fe1e8b0b829bace0e2fed4024545e98ca106a9f8",
+      "width": 8,
+      "height": 1,
+      "layers": 1,
+      "samples": [
+        [0, 0, 0, "ff000000", 1],
+        [0, 1, 0, "ff010101", 1],
+        [0, 2, 0, "ff030303", 1],
+        [0, 3, 0, "ff060606", 1],
+        [0, 4, 0, "ff0d0d0d", 1],
+        [0, 5, 0, "ff161616", 1],
+        [0, 6, 0, "ff474747", 1],
+        [0, 7, 0, "ffffffff", 1]
+      ],
+      "source": "Original 16-bit grayscale PNG with gAMA 100000. Samples are 0, 16, 64, 128, 255, 511, 4096, and 65535 in linear light. Expected pixels use the sRGB transfer function before rounding to 8 bits.",
+      "regression": "On Android 15 the old importer lost low values before the transfer to sRGB. The corrected importer preserves the expected shadow samples, including linear 255/65535 displayed as sRGB 13."
+    },
+    {
+      "id": "jpeg-12bit-grayscale",
+      "path": "tools/image-corpus/fixtures/jpeg-12bit-gray.jpg",
+      "sha256": "62591b80f960a78cae21015d2a6bd6d66344136568d42960d266278b80770836",
+      "width": 32,
+      "height": 8,
+      "layers": 1,
+      "samples": [
+        [0, 4, 3, "ff010101", 1],
+        [0, 12, 3, "ff454545", 1],
+        [0, 20, 3, "ffa3a3a3", 1],
+        [0, 28, 3, "fffafafa", 1]
+      ],
+      "source": "Original four-block PGM with 12-bit levels 17, 1111, 2613 and 4012, encoded with libjpeg-turbo cjpeg -precision 12 -quality 100 -grayscale. Reference samples were decoded with djpeg and scaled from 4095 to 255.",
+      "regression": "On Android 15 the old importer rejected this valid 12-bit JPEG. The corrected importer decodes all four gray levels against the original djpeg reference."
+    },
+    {
+      "id": "avif-yuv420-8",
+      "path": "tools/image-corpus/fixtures/avif-yuv420-8.avif",
+      "sha256": "ad40e13eaf5d96ae9b2c51e7f137739dc83994d965084bd7779ca4792bda2a8c",
+      "width": 64,
+      "height": 48,
+      "layers": 1,
+      "warning": false,
+      "samples": [
+        [0, 16, 12, "ffcc3d30", 12],
+        [0, 48, 12, "ff2baa6a", 12],
+        [0, 16, 36, "ff3f59cb", 12],
+        [0, 48, 36, "ffddbc3f", 12]
+      ],
+      "source": "Original four-quadrant chart. libavif 1.4.2/libaom, -d 8 -y 420"
+    },
+    {
+      "id": "avif-yuv420-10",
+      "path": "tools/image-corpus/fixtures/avif-yuv420-10.avif",
+      "sha256": "c069d37d36564de7868d4e3d778455156d00057a05ca87c5629d256d74a1b156",
+      "width": 64,
+      "height": 48,
+      "layers": 1,
+      "warning": false,
+      "samples": [
+        [0, 16, 12, "ffcc3d30", 12],
+        [0, 48, 12, "ff2baa6a", 12],
+        [0, 16, 36, "ff3f59cb", 12],
+        [0, 48, 36, "ffddbc3f", 12]
+      ],
+      "source": "Original four-quadrant chart. libavif 1.4.2/libaom, -d 10 -y 420"
+    },
+    {
+      "id": "avif-alpha",
+      "path": "tools/image-corpus/fixtures/avif-alpha.avif",
+      "sha256": "c5af1d7a108e39cdae6aca3ea25ca1df90b37dade063a1be4f08fe9fbe60cb43",
+      "width": 64,
+      "height": 48,
+      "layers": 1,
+      "warning": false,
+      "samples": [
+        [0, 16, 12, "00000000", 12],
+        [0, 48, 12, "602baa6a", 12],
+        [0, 16, 36, "c03f59cb", 12],
+        [0, 48, 36, "ffddbc3f", 12]
+      ],
+      "source": "Original four-quadrant chart. libavif 1.4.2/libaom, -d 8 -y 420 --qalpha 100",
+      "regression": "On the Android 15 emulator the old importer opened the chart fully opaque. The corrected importer preserves all four alpha levels and matches the independent libavif reference across all 3072 pixels."
+    },
+    {
+      "id": "heic-color",
+      "path": "tools/image-corpus/fixtures/heic-color.heic",
+      "sha256": "ebeb5519d24bc6e3dbdc3290ee162117d63a8c2655db706551fbc683f9633d7d",
+      "width": 64,
+      "height": 48,
+      "layers": 1,
+      "warning": false,
+      "samples": [
+        [0, 16, 12, "ffcc3d30", 12],
+        [0, 48, 12, "ff2baa6a", 12],
+        [0, 16, 36, "ff3f59cb", 12],
+        [0, 48, 36, "ffddbc3f", 12]
+      ],
+      "source": "Original four-quadrant chart. macOS ImageIO HEIC 95% quality; standard dimensions"
+    },
+    {
+      "id": "heic-odd-grid",
+      "path": "tools/image-corpus/fixtures/heic-odd-grid.heic",
+      "sha256": "b14a83544f1515a8eabe370758e7bef42708c036022630ec18c1e8e21fcf89c1",
+      "width": 63,
+      "height": 47,
+      "layers": 1,
+      "warning": false,
+      "samples": [
+        [0, 15, 11, "ffcc3d30", 12],
+        [0, 47, 11, "ff2baa6a", 12],
+        [0, 15, 35, "ff3f59cb", 12],
+        [0, 47, 35, "ffddbc3f", 12]
+      ],
+      "source": "Original four-quadrant chart. macOS ImageIO HEIC 95% quality; odd dimensions"
+    },
+    {
+      "id": "bmp-24bit-bottom-up",
+      "path": "tools/image-corpus/fixtures/bmp-24bit-bottom-up.bmp",
+      "sha256": "0d950194f32bacbbdb1d3df5aa3a911f0435befbdbd59b47aa1aff6a8e2cb1d5",
+      "width": 63,
+      "height": 47,
+      "layers": 1,
+      "warning": false,
+      "samples": [
+        [0, 15, 11, "ffcc3d30", 0],
+        [0, 47, 11, "ff2baa6a", 0],
+        [0, 15, 35, "ff3f59cb", 0],
+        [0, 47, 35, "ffddbc3f", 0]
+      ],
+      "source": "Original four-quadrant chart. Pillow 13.0 RGB BMP, 24 bpp, bottom-up, odd-width row padding"
+    },
+    {
+      "id": "bmp-indexed-top-down",
+      "path": "tools/image-corpus/fixtures/bmp-indexed-top-down.bmp",
+      "sha256": "664957619d27d3ae7d9c88af8f8331ae9642e31a46935f1a13fb11b5ccb3e1c0",
+      "width": 63,
+      "height": 47,
+      "layers": 1,
+      "warning": false,
+      "samples": [
+        [0, 15, 11, "ffcc3d30", 0],
+        [0, 47, 11, "ff2baa6a", 0],
+        [0, 15, 35, "ff3f59cb", 0],
+        [0, 47, 35, "ffddbc3f", 0]
+      ],
+      "source": "Original four-quadrant chart. BMP specification, 8 bpp, top-down paletted BI_RGB. Four palette colors with row padding."
+    },
+    {
+      "id": "ico-dib",
+      "path": "tools/image-corpus/fixtures/ico-dib.ico",
+      "sha256": "e4c3a571cfeebbaf01af0e96c58829cc09527c3ff1a526ee3d671a8a8e85f3b1",
+      "width": 32,
+      "height": 32,
+      "layers": 1,
+      "warning": false,
+      "samples": [
+        [0, 8, 8, "00000000", 1],
+        [0, 24, 8, "602baa6a", 1],
+        [0, 8, 24, "c03f59cb", 1],
+        [0, 24, 24, "ffddbc3f", 1]
+      ],
+      "source": "Original four-quadrant chart. Pillow 13.0 ICO with single 32×32 RGBA bmp payload and four alpha levels"
+    },
+    {
+      "id": "ico-png",
+      "path": "tools/image-corpus/fixtures/ico-png.ico",
+      "sha256": "95ee53fbc9961908063ee7244b9f67539219302a8fcbec92877353144ce9f9e3",
+      "width": 32,
+      "height": 32,
+      "layers": 1,
+      "warning": false,
+      "samples": [
+        [0, 8, 8, "00000000", 1],
+        [0, 24, 8, "602baa6a", 1],
+        [0, 8, 24, "c03f59cb", 1],
+        [0, 24, 24, "ffddbc3f", 1]
+      ],
+      "source": "Original four-quadrant chart. Pillow 13.0 ICO with single 32×32 RGBA png payload and four alpha levels"
+    },
+    {
+      "id": "jpeg-exif-rotation",
+      "url": "https://raw.githubusercontent.com/recurser/exif-orientation-examples/219294e144531b0c01247913cb58b6f5531b5081/Landscape_6.jpg",
+      "sha256": "9b344e9f0c869d8637ea22e672df9451d8d3cc1d2d0b291af3b284e538e5f124",
+      "width": 1800,
+      "height": 1200,
+      "layers": 1,
+      "samples": [
+        [0, 228, 153, "ff9fc0eb", 6],
+        [0, 1352, 298, "ffc4d6ee", 6],
+        [0, 450, 897, "ff768aa3", 6],
+        [0, 1574, 1047, "ff221e1d", 6]
+      ],
+      "source": "Source photograph by Pierre Bouillot. Dave Perrett, exif-orientation-examples. EXIF orientation 6 must rotate a stored 1200×1800 image clockwise.",
+      "license": "MIT (images, per upstream README.markdown)",
+      "licenseFile": "licenses/ExifOrientation.txt",
+      "provenance": "https://github.com/recurser/exif-orientation-examples/blob/219294e144531b0c01247913cb58b6f5531b5081/README.markdown"
+    },
+    {
+      "id": "jpeg-progressive",
+      "url": "https://raw.githubusercontent.com/google/wuffs/a87f0bb85b9406d29f48a1c03b6f42c4585145f6/test/data/peacock.progressive.jpeg",
+      "sha256": "b5ee5cc4c02866c4e50946b53445d3c1090179ddf8d081ee8d685058612679f1",
+      "width": 100,
+      "height": 75,
+      "layers": 1,
+      "samples": [
+        [0, 15, 6, "ffcebb90", 6],
+        [0, 76, 21, "ff0a4c62", 6],
+        [0, 26, 53, "ffa77c5c", 6],
+        [0, 88, 63, "ff8e5c37", 6]
+      ],
+      "source": "Wuffs test/data, progressive color JPEG derivative of Pavo Real Venezolano.jpg on Wikimedia Commons.",
+      "license": "CC0-1.0 (original photo, per Wuffs test/data/README.md)",
+      "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/",
+      "provenance": "https://github.com/google/wuffs/blob/a87f0bb85b9406d29f48a1c03b6f42c4585145f6/test/data/README.md"
+    },
+    {
+      "id": "gif-finite-plays",
+      "url": "https://raw.githubusercontent.com/google/wuffs/a87f0bb85b9406d29f48a1c03b6f42c4585145f6/test/data/animated-red-blue.gif",
+      "sha256": "808d6cb5fbc61e54f16e51b16b503ca8a05b854e9a3c63b5952a2de2b9ea57b5",
+      "width": 64,
+      "height": 48,
+      "layers": 4,
+      "loops": 3,
+      "durations": [100, 200, 300, 400],
+      "samples": [
+        [0, 24, 18, "ffff0000", 0],
+        [0, 38, 18, "ffffffff", 0],
+        [0, 35, 27, "ffffffff", 0],
+        [1, 24, 18, "ffff0000", 0],
+        [1, 38, 18, "ffffffff", 0],
+        [1, 35, 27, "ffffffff", 0],
+        [2, 24, 18, "ffffffff", 0],
+        [2, 38, 18, "ff0000ff", 0],
+        [2, 35, 27, "ffffffff", 0],
+        [3, 24, 18, "ffff0000", 0],
+        [3, 38, 18, "ffffffff", 0],
+        [3, 35, 27, "ffffffff", 0]
+      ],
+      "source": "Original animation by Nigel Tao, Wuffs test/data. A GIF repeat count of two means three plays.",
+      "license": "Wuffs distributes the project under the terms of both MIT and Apache-2.0 (see upstream LICENSE).",
+      "licenseFile": "licenses/Wuffs.txt",
+      "provenance": "https://github.com/google/wuffs/blob/a87f0bb85b9406d29f48a1c03b6f42c4585145f6/test/data/README.md"
+    }
+  ]
+}

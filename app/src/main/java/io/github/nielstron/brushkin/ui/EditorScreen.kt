@@ -2,6 +2,7 @@ package io.github.nielstron.brushkin.ui
 
 import androidx.compose.material.icons.rounded.Save
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -61,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -96,9 +98,24 @@ class CanvasHolder { var view: CanvasView? = null }
 
 @Composable
 fun EditorScreen(vm: EditorViewModel, files: FileActions, store: StoreIntegration) {
+    val practice = vm.practiceEditor
+    val displayed = practice ?: vm
+    key(displayed) {
+        val editorTour = displayed.liveTour.takeIf { displayed.sheet == Sheet.NONE && displayed.dialog != "save" }
+        TourHost(editorTour, vm::dismissGuidedTour, Modifier.fillMaxSize()) {
+            EditorWorkspace(displayed, files.takeIf { practice == null }, store, vm::dismissGuidedTour)
+        }
+    }
+}
+
+@Composable
+private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: StoreIntegration, onDismissTour: () -> Unit) {
     val info by vm.engine.info.collectAsState()
     val busy by vm.engine.busy.collectAsState()
     val holder = remember { CanvasHolder() }
+    val tour = vm.liveTour
+    BackHandler(enabled = tour != null && vm.sheet == Sheet.NONE && vm.dialog != "save", onBack = onDismissTour)
+    LaunchedEffect(tour, vm.sheet, vm.dialog, vm.tool, info) { tour?.observe(vm, info) }
     androidx.compose.runtime.DisposableEffect(holder) { vm.canvas = holder; onDispose { vm.canvas = null } }
     var adSpace by remember { androidx.compose.runtime.mutableIntStateOf(0) }
     var viewVersion by remember { androidx.compose.runtime.mutableIntStateOf(0) }
@@ -109,7 +126,7 @@ fun EditorScreen(vm: EditorViewModel, files: FileActions, store: StoreIntegratio
             snack.currentSnackbarData?.dismiss()
             if (snack.showSnackbar("Image exported", actionLabel = "Open", withDismissAction = true,
                 duration = androidx.compose.material3.SnackbarDuration.Indefinite) == androidx.compose.material3.SnackbarResult.ActionPerformed) {
-                files.openExport(result.uri, result.mime)
+                files?.openExport(result.uri, result.mime)
             }
             vm.exportedImage = null
         }
@@ -122,6 +139,20 @@ fun EditorScreen(vm: EditorViewModel, files: FileActions, store: StoreIntegratio
             }
         }
         return
+    }
+    val issue = vm.imageIssue
+    LaunchedEffect(issue) {
+        if (issue != null) {
+            snack.currentSnackbarData?.dismiss()
+            val result = snack.showSnackbar(
+                "${issue.message} Report by email with the original file attached.",
+                actionLabel = "Report bug",
+                withDismissAction = true,
+                duration = androidx.compose.material3.SnackbarDuration.Indefinite,
+            )
+            if (vm.imageIssue === issue) vm.imageIssue = null
+            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) files?.reportImageIssue(issue)
+        }
     }
     // Pause the GL thread with the activity so it doesn't render (or hold the GPU) in the background.
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
@@ -165,7 +196,11 @@ fun EditorScreen(vm: EditorViewModel, files: FileActions, store: StoreIntegratio
         }
         AndroidView(
             factory = { ctx ->
-                val canvasView = CanvasView(ctx, vm).also { holder.view = it; it.onViewChanged = { viewVersion++ } }
+                val canvasView = CanvasView(ctx, vm).also {
+                    holder.view = it
+                    it.onViewChanged = { viewVersion++ }
+                    vm.restoreCanvasView(it)
+                }
                 android.widget.FrameLayout(ctx).apply {
                     // Linear-light GPU rendering when OpenGL ES 3 is available; the canvas view on
                     // top handles input and overlays. Without GLES3 it draws the document itself.
@@ -203,8 +238,9 @@ fun EditorScreen(vm: EditorViewModel, files: FileActions, store: StoreIntegratio
             },
         )
 
+        if (tour != null) holder.view?.let { TourCanvasTargets(tour, it, viewVersion, vm.engine.stack.selection?.bounds) }
         store.Banner(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 76.dp),
-            covered = vm.showMenu || vm.dialog != null || vm.sheet != Sheet.NONE || vm.tabs.switcherOpen) { adSpace = it }
+            covered = tour != null || vm.showMenu || vm.dialog != null || vm.sheet != Sheet.NONE || vm.tabs.switcherOpen) { adSpace = it }
 
         // Top bar
         Row(
@@ -215,7 +251,7 @@ fun EditorScreen(vm: EditorViewModel, files: FileActions, store: StoreIntegratio
             val barButton = if (narrowBar) Modifier.size(44.dp, 48.dp) else Modifier
             val barGroup = Modifier.clip(RoundedCornerShape(16.dp)).background(Ui.panel.copy(alpha = 0.94f)).border(1.dp, Ui.border, RoundedCornerShape(16.dp))
             Row(Modifier.weight(1f).fillMaxHeight().then(barGroup).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { vm.showMenu = true }, modifier = barButton) { Icon(Icons.Rounded.Menu, "Menus and commands", tint = Ui.text) }
+                IconButton(onClick = { vm.showMenu = true }, enabled = files != null, modifier = barButton) { Icon(Icons.Rounded.Menu, "Menus and commands", tint = Ui.text) }
                 // Large screens show every tab here; phones show the current image's name, and swiping it changes tabs.
                 if (roomy) TabStrip(vm.tabs, Modifier.weight(1f)) { vm.dialog = "rename-tab:${it.id}" }
                 // Without room for a useful part of the name it stays blank, still there to tap and swipe.
@@ -232,8 +268,8 @@ fun EditorScreen(vm: EditorViewModel, files: FileActions, store: StoreIntegratio
                 IconButton(onClick = { vm.engine.redo() }, enabled = info.canRedo, modifier = barButton) {
                     Icon(Icons.AutoMirrored.Rounded.Redo, "Redo", tint = if (info.canRedo) Ui.text else Ui.muted.copy(alpha = 0.5f))
                 }
-                IconButton(onClick = { files.share() }, modifier = barButton) { Icon(Icons.Rounded.IosShare, "Share", tint = Ui.text) }
-                IconButton(onClick = { vm.dialog = "save" }, modifier = barButton) { Icon(Icons.Rounded.Save, "Save", tint = Ui.text) }
+                IconButton(onClick = { files?.share() }, enabled = files != null, modifier = barButton) { Icon(Icons.Rounded.IosShare, "Share", tint = Ui.text) }
+                IconButton(onClick = { vm.dialog = "save" }, enabled = files != null || tour?.step == TourStep.SAVE, modifier = barButton.tourTarget(TourTarget.SAVE)) { Icon(Icons.Rounded.Save, "Save", tint = Ui.text) }
             }
             // Its own tile, so it stays readable over the image.
             TabCountButton(vm.tabs, Modifier.size(48.dp, 52.dp).then(barGroup))
@@ -269,7 +305,7 @@ fun EditorScreen(vm: EditorViewModel, files: FileActions, store: StoreIntegratio
                         }
                     }
                 }
-                if (info.hasSelection) IconButton(onClick = { vm.engine.selectNone(); vm.objectNew(); holder.view?.invalidate() }) { Icon(Icons.Rounded.Close, "Deselect", tint = Ui.text) }
+                if (info.hasSelection) IconButton(onClick = { vm.engine.selectNone(); vm.objectNew(); holder.view?.invalidate() }, modifier = Modifier.tourTarget(TourTarget.DESELECT)) { Icon(Icons.Rounded.Close, "Deselect", tint = Ui.text) }
             }
         }
 
@@ -388,10 +424,14 @@ fun EditorScreen(vm: EditorViewModel, files: FileActions, store: StoreIntegratio
         TabUndoBar(vm.tabs, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (vm.tabs.switcherOpen) 16.dp else 150.dp))
 
         TextOverlay(vm, holder, viewVersion)
-        Sheets(vm, info, files)
-        if (vm.showMenu) MenuScreen(vm, info, files, holder, store.commands)
-        Dialogs(vm, info, files)
-        store.PurchaseDialog()
+        Sheets(vm, info, files, onDismissTour)
+        if (files != null) {
+            if (vm.showMenu) MenuScreen(vm, info, files, holder, store.commands)
+            Dialogs(vm, info, files)
+            store.PurchaseDialog()
+        } else if (vm.dialog == "save" && tour != null) {
+            SaveMenuDialog(close = { vm.dialog = null }, tour = tour, onDismissTour = onDismissTour)
+        }
     }
 }
 
@@ -520,8 +560,13 @@ private fun Dock(vm: EditorViewModel, layerCount: Int) {
         val slot = Modifier.weight(1f, fill = false)
         for ((index, tool) in vm.dockTools.withIndex()) {
             val active = vm.activeToolSlot == index
+            val target = when {
+                active -> Modifier.tourTarget(TourTarget.ACTIVE_TOOL)
+                tool == Tool.BRUSH -> Modifier.tourTarget(TourTarget.BRUSH_SLOT)
+                else -> Modifier
+            }
             Box(
-                slot.size(52.dp).clip(RoundedCornerShape(16.dp)).background(if (active) Ui.accent else Color.Transparent)
+                slot.size(52.dp).then(target).clip(RoundedCornerShape(16.dp)).background(if (active) Ui.accent else Color.Transparent)
                     .semantics { selected = active }
                     .combinedClickable(
                         role = Role.Tab,
@@ -535,12 +580,12 @@ private fun Dock(vm: EditorViewModel, layerCount: Int) {
                 Icon(ToolIcons.of(tool), "Tool slot ${index + 1}: ${tool.label}", tint = if (active) Ui.onAccent else Ui.text)
             }
         }
-        DockButton(ToolIcons.sliders, "Options", slot) { vm.sheet = Sheet.OPTIONS }
-        Box(slot.size(52.dp).clip(CircleShape).background(Ui.text).clickable { vm.sheet = Sheet.INSERT }, contentAlignment = Alignment.Center) {
+        DockButton(ToolIcons.sliders, "Options", slot) { if (vm.liveTour == null) vm.sheet = Sheet.OPTIONS }
+        Box(slot.size(52.dp).clip(CircleShape).background(Ui.text).clickable(enabled = vm.liveTour == null) { vm.sheet = Sheet.INSERT }, contentAlignment = Alignment.Center) {
             Icon(Icons.Rounded.Add, "Insert image, text, sticker or emoji", tint = Ui.ground, modifier = Modifier.size(28.dp))
         }
         Box(
-            slot.size(52.dp).clip(RoundedCornerShape(16.dp)).clickable(onClickLabel = "Color") { vm.sheet = Sheet.COLOR },
+            slot.size(52.dp).clip(RoundedCornerShape(16.dp)).clickable(enabled = vm.liveTour == null, onClickLabel = "Color") { vm.sheet = Sheet.COLOR },
             contentAlignment = Alignment.Center,
         ) {
             Box(Modifier.size(32.dp, 30.dp)) {
@@ -549,7 +594,7 @@ private fun Dock(vm: EditorViewModel, layerCount: Int) {
             }
         }
         Box(slot) {
-            DockButton(ToolIcons.layers, "Layers") { vm.sheet = Sheet.LAYERS }
+            DockButton(ToolIcons.layers, "Layers", Modifier.tourTarget(TourTarget.LAYERS)) { vm.sheet = Sheet.LAYERS }
             Box(
                 Modifier.align(Alignment.TopEnd).offset((-2).dp, 4.dp).size(18.dp).clip(CircleShape).background(Color(0xFF3A3A42)),
                 contentAlignment = Alignment.Center,
