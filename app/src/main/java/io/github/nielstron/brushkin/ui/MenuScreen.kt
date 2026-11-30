@@ -290,7 +290,7 @@ fun commands(vm: EditorViewModel, info: DocInfo, files: FileActions, view: () ->
 }
 
 @Composable
-fun MenuScreen(vm: EditorViewModel, info: DocInfo, files: FileActions, holder: CanvasHolder, storeCommands: List<Cmd> = emptyList()) {
+fun MenuScreen(vm: EditorViewModel, info: DocInfo, files: FileActions, holder: CanvasHolder, storeCommands: () -> List<Cmd> = { emptyList() }) {
     var query by remember { mutableStateOf("") }
     val open = remember { mutableStateListOf<String>() }
     val brushes by vm.resources.brushes.collectAsState()
@@ -298,8 +298,12 @@ fun MenuScreen(vm: EditorViewModel, info: DocInfo, files: FileActions, holder: C
     val patterns by vm.resources.patterns.collectAsState()
     val palettes by vm.resources.palettes.collectAsState()
     val mypaint by vm.resources.mypaint.collectAsState()
-    val all = commands(vm, info, files) { holder.view } + resourceCommands(vm, brushes, gradients, patterns, palettes, mypaint) + storeCommands
+    // Built once while the menu is open, not on every keystroke or keyboard animation frame.
+    val all = remember(vm, info, files, holder, brushes, gradients, patterns, palettes, mypaint) {
+        commands(vm, info, files) { holder.view } + resourceCommands(vm, brushes, gradients, patterns, palettes, mypaint) + storeCommands()
+    }
     val search = remember(all) { CommandSearch(all) }
+    val recentCommands = remember(all) { vm.recentCommands.resolve(all) }
     BackHandler { vm.showMenu = false }
     val focus = remember { androidx.compose.ui.focus.FocusRequester() }
     androidx.compose.runtime.LaunchedEffect(Unit) { focus.requestFocus() }
@@ -327,7 +331,7 @@ fun MenuScreen(vm: EditorViewModel, info: DocInfo, files: FileActions, holder: C
                 items(hits) { c -> CmdRow(c, showSection = true) { run(c) } }
                 if (hits.isEmpty()) item { Text("No command matches “$query”", color = Ui.muted, modifier = Modifier.padding(24.dp)) }
             } else {
-                val recent = vm.recentCommands.resolve(all)
+                val recent = recentCommands
                 if (recent.isNotEmpty()) {
                     item(key = "recent-header") {
                         Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

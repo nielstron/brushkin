@@ -19,6 +19,11 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.exclude
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -178,9 +183,12 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
         val nameFits = maxWidth >= 380.dp
         val density = LocalDensity.current
         val safeInsets = WindowInsets.safeDrawing
-        val safeTop = with(density) { safeInsets.getTop(this).toDp() }
-        val safeLeft = with(density) { safeInsets.getLeft(this, androidx.compose.ui.unit.LayoutDirection.Ltr).toDp() }
-        val safeRight = with(density) { safeInsets.getRight(this, androidx.compose.ui.unit.LayoutDirection.Ltr).toDp() }
+        // Reading the keyboard inset here would recompose the whole editor on every frame of its
+        // animation. Bars and cutouts give the same top, left and right; the keyboard only adds bottom.
+        val barInsets = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+        val safeTop = with(density) { barInsets.getTop(this).toDp() }
+        val safeLeft = with(density) { barInsets.getLeft(this, androidx.compose.ui.unit.LayoutDirection.Ltr).toDp() }
+        val safeRight = with(density) { barInsets.getRight(this, androidx.compose.ui.unit.LayoutDirection.Ltr).toDp() }
         var bottomBarHeight by remember(landscape) { androidx.compose.runtime.mutableIntStateOf(0) }
         val bottomSpace = if (bottomBarHeight == 0) (if (landscape) 104.dp else 180.dp)
             else with(density) { bottomBarHeight.toDp() }
@@ -377,9 +385,12 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
                 if (vm.tool == Tool.STICKER && info.hasSelection) StickerBar(vm)
             }
         }
+        // Same placement as safeDrawing padding, but the measured height leaves out the keyboard,
+        // which the menu, text and filter panels sit above on their own.
         val bottomModifier = Modifier.align(Alignment.BottomCenter)
+            .windowInsetsPadding(WindowInsets.ime.exclude(barInsets).only(WindowInsetsSides.Bottom))
             .onSizeChanged { bottomBarHeight = it.height }
-            .windowInsetsPadding(safeInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .windowInsetsPadding(barInsets.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
             .padding(horizontal = 12.dp, vertical = 12.dp)
         if (landscape) {
             Row(bottomModifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp),
@@ -426,7 +437,7 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
         TextOverlay(vm, holder, viewVersion)
         Sheets(vm, info, files, onDismissTour)
         if (files != null) {
-            if (vm.showMenu) MenuScreen(vm, info, files, holder, store.commands)
+            if (vm.showMenu) MenuScreen(vm, info, files, holder) { store.commands }
             Dialogs(vm, info, files)
             store.PurchaseDialog()
         } else if (vm.dialog == "save" && tour != null) {
