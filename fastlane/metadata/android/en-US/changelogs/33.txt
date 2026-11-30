@@ -1,0 +1,1 @@
+Command search and the on-screen keyboard now respond faster, including when a large drawing is open.
