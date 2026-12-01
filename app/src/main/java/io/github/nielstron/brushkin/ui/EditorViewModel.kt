@@ -127,9 +127,19 @@ enum class Tool(val label: String, val group: ToolGroup, val paint: PaintTool? =
 
 data class ExportedImage(val uri: android.net.Uri, val mime: String)
 
-data class ImageIssue(val message: String, val name: String, val uri: Uri) {
+/**
+ * A problem with an image from elsewhere. [noAccess]: the sending (or copying) app gave no read
+ * access, which picking the file in Brushkin fixes, so there's nothing to report; [verb] says how
+ * it was coming in.
+ */
+data class ImageIssue(val message: String, val name: String, val uri: Uri, val noAccess: Boolean = false, val verb: String = "open") {
     companion object {
         fun failed(name: String, uri: Uri, cause: Throwable, verb: String = "open"): ImageIssue {
+            if (cause is SecurityException) {
+                val from = if (verb == "paste") "copied" else "shared"
+                val then = if (verb == "open") "open" else "insert"
+                return ImageIssue("The app that $from this image didn't give Brushkin access to it. Choose the file here to $then it.", name, uri, noAccess = true, verb = verb)
+            }
             val detail = if (cause is OutOfMemoryError) "The image is too large to fit in memory."
                 else cause.localizedMessage?.takeIf { it.isNotBlank() }
             val message = listOfNotNull("Couldn't $verb $name.", detail).joinToString(" ")

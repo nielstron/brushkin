@@ -11,6 +11,7 @@ import io.github.nielstron.brushkin.ui.EditorViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 
@@ -66,6 +67,7 @@ class ShareForResultTest {
         try {
             shareForResult(Intent(Intent.ACTION_VIEW).setDataAndType(shared, "image/png"))
             ui.waitUntil(30_000) { vm.imageIssue?.uri == shared && vm.importStatus == null }
+            assertTrue("Offers the file picker instead of a bug report", vm.imageIssue!!.noAccess)
             assertEquals(1, editors())
         } finally {
             ui.runOnIdle { vm.imageIssue = null }

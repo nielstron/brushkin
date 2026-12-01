@@ -150,13 +150,17 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
         if (issue != null) {
             snack.currentSnackbarData?.dismiss()
             val result = snack.showSnackbar(
-                "${issue.message} Report by email with the original file attached.",
-                actionLabel = "Report bug",
+                if (issue.noAccess) issue.message else "${issue.message} Report by email with the original file attached.",
+                actionLabel = if (issue.noAccess) "Choose file" else "Report bug",
                 withDismissAction = true,
                 duration = androidx.compose.material3.SnackbarDuration.Indefinite,
             )
             if (vm.imageIssue === issue) vm.imageIssue = null
-            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) files?.reportImageIssue(issue)
+            if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) when {
+                !issue.noAccess -> files?.reportImageIssue(issue)
+                issue.verb == "open" -> files?.openProject() // The file picker: images, projects and PDFs.
+                else -> files?.pickImageLayerFile()
+            }
         }
     }
     // Pause the GL thread with the activity so it doesn't render (or hold the GPU) in the background.
