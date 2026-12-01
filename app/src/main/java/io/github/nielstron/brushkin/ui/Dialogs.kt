@@ -146,7 +146,6 @@ fun Dialogs(vm: EditorViewModel, info: DocInfo, files: FileActions) {
             PasswordDialog(l, close = { vm.pendingPassword = null; close() }) { pw -> vm.pendingPassword = null; close(); files.unlockPdf(l, pw) }
         } ?: close()
         d == "emoji" -> EmojiDialog(vm, close)
-        d == "text" -> { close(); vm.selectTool(Tool.TEXT); vm.messages.tryEmit("Tap where the text should go") }
         d.startsWith("text-edit:") -> { close(); vm.selectTool(Tool.TEXT); vm.editTextLayer(d.removePrefix("text-edit:").toLong()) }
         d.startsWith("rename-tab:") -> {
             val tab = vm.tabs.items.firstOrNull { it.id == d.removePrefix("rename-tab:").toLong() }
