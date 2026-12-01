@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Exported: the test code runs as the app, which starts it like another app would. -->
+        <activity android:name="io.github.nielstron.brushkin.ShareForResultActivity" android:exported="true" />
+        <!-- Not exported: the app reads its files only through a grant, as from a real sharing app. -->
+        <provider
+            android:name="io.github.nielstron.brushkin.ShareProvider"
+            android:authorities="${applicationId}.shares"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>
