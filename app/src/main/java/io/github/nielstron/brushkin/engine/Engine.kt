@@ -443,8 +443,8 @@ class Engine {
         paintRegion(name, null, 1f, LayerMode.NORMAL, eraser = true) { it.drawColor(Color.BLACK) }
     }
 
-    /** The selected pixels of the active layer (or the visible image) and where they came from. */
-    suspend fun copyRegion(merged: Boolean = false): Pair<Bitmap, Rect>? = withContext(dispatcher) {
+    /** The selected pixels of the active layer (or the visible image), where they came from, and the image's size. */
+    suspend fun copyRegion(merged: Boolean = false): Triple<Bitmap, Rect, android.util.Size>? = withContext(dispatcher) {
         val s = stack
         val l = s.active ?: return@withContext null
         val b = s.selection?.bounds ?: (if (merged) Rect(0, 0, s.width, s.height) else l.pixels.contentBounds() ?: return@withContext null)
@@ -453,8 +453,7 @@ class Engine {
         c.translate(-b.left.toFloat(), -b.top.toFloat())
         if (merged) c.drawBitmap(Compositor.flatten(s, region = b), b.left.toFloat(), b.top.toFloat(), null) else Compositor.drawTiles(c, l.pixels, null, null)
         s.selection?.let { MaskOps.apply(c, it.mask, 0f, 0f) }
-        clipboard = bmp; clipOffset = Rect(b)
-        bmp to Rect(b)
+        Triple(bmp, Rect(b), android.util.Size(s.width, s.height))
     }
 
     fun gradient(x0: Float, y0: Float, x1: Float, y1: Float, colors: IntArray, positions: FloatArray, shape: GradientShape, opacity: Float, mode: LayerMode) = post {
@@ -1409,13 +1408,16 @@ class Engine {
 
     // ---------------------------------------------------------------- floating (insert / paste / transform)
 
-    /** Place [bmp] for positioning: at [at] (doc px) unscaled, or fitted and centered. */
-    fun placeFloating(bmp: Bitmap, name: String, at: android.graphics.Point? = null, text: TextSpec? = null, matrix: Matrix? = null) = post {
+    /**
+     * Place [bmp] for positioning: at [at] (doc px) unscaled, or fitted and centered. With [atSize],
+     * [at] holds only in an image of that size (checked here, after queued resizes and tab switches).
+     */
+    fun placeFloating(bmp: Bitmap, name: String, at: android.graphics.Point? = null, text: TextSpec? = null, matrix: Matrix? = null, atSize: android.util.Size? = null) = post {
         val s = stack
         commitFloatingNow()
         val m = Matrix()
         if (matrix != null) m.set(matrix)
-        else if (at != null) m.setTranslate(at.x.toFloat(), at.y.toFloat()) else {
+        else if (at != null && (atSize == null || atSize == android.util.Size(s.width, s.height))) m.setTranslate(at.x.toFloat(), at.y.toFloat()) else {
             // Fit into 70% of the canvas, centered.
             val scale = minOf(1f, s.width * 0.7f / bmp.width, s.height * 0.7f / bmp.height)
             m.setScale(scale, scale)
@@ -1784,32 +1786,6 @@ class Engine {
     fun cancelFloating() = post {
         floating = null
         mesh = null; cageRest = emptyList(); cageNow = emptyList()
-        publish(); invalidate()
-    }
-
-    // ---------------------------------------------------------------- clipboard
-
-    private var clipboard: Bitmap? = null
-    private var clipOffset = Rect()
-
-    fun copy(merged: Boolean = false, cut: Boolean = false) = post {
-        val s = stack
-        val l = s.active ?: return@post
-        val b = s.selection?.bounds ?: Rect(0, 0, s.width, s.height)
-        val bmp = Bitmap.createBitmap(b.width(), b.height(), Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        c.translate(-b.left.toFloat(), -b.top.toFloat())
-        if (merged) c.drawBitmap(Compositor.flatten(s), 0f, 0f, null) else Compositor.drawTiles(c, l.pixels, null, null)
-        s.selection?.let { MaskOps.apply(c, it.mask, 0f, 0f) }
-        clipboard = bmp; clipOffset = Rect(b)
-        if (cut) paintRegion("Cut", null, 1f, LayerMode.NORMAL, eraser = true) { it.drawColor(Color.BLACK) }
-        else onMessage?.invoke("Copied")
-    }
-
-    fun paste() = post {
-        val clip = clipboard ?: run { onMessage?.invoke("Clipboard is empty"); return@post }
-        commitFloatingNow()
-        floating = Floating(clip, Matrix().apply { setTranslate(clipOffset.left.toFloat(), clipOffset.top.toFloat()) }, null, "Pasted Layer")
         publish(); invalidate()
     }
 

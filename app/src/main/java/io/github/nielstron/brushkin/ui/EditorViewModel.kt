@@ -916,7 +916,8 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     private val clipboardManager by lazy { getApplication<Application>().getSystemService(android.content.ClipboardManager::class.java) }
     /** Whether the system clipboard holds an image we can paste. */
     var clipHasImage by mutableStateOf(false)
-    private var lastCopy: Pair<android.net.Uri, android.graphics.Rect>? = null
+    /** Our last copy: the clipboard item, where it was, and the size of the image it came from. */
+    private var lastCopy: Triple<android.net.Uri, android.graphics.Rect, android.util.Size>? = null
 
     fun refreshClipboard() {
         clipHasImage = runCatching {
@@ -928,7 +929,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     /** Copy (or cut) the selection to the system clipboard as a PNG, so other apps can paste it too. */
     fun copy(cut: Boolean = false, merged: Boolean = false) {
         viewModelScope.launch {
-            val (bmp, rect) = engine.copyRegion(merged) ?: run { messages.tryEmit("Nothing to copy"); return@launch }
+            val (bmp, rect, size) = engine.copyRegion(merged) ?: run { messages.tryEmit("Nothing to copy"); return@launch }
             if (cut) engine.clearSelection("Cut")
             runCatching {
                 val app = getApplication<Application>()
@@ -940,7 +941,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
                     androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.files", f)
                 }
                 clipboardManager.setPrimaryClip(android.content.ClipData.newUri(app.contentResolver, "Brushkin image", uri))
-                lastCopy = uri to rect
+                lastCopy = Triple(uri, rect, size)
                 clipHasImage = true
             }.onFailure { messages.tryEmit("Couldn't copy: ${it.message}") }
             // Android 13+ confirms clipboard copies itself.
@@ -982,7 +983,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         }
     }
 
-    /** Paste an image from the system clipboard as a new layer (ours go back where they came from). */
+    /** Paste an image from the system clipboard as a new layer (ours go back in place in an image of the same size). */
     fun paste() {
         if (importStatus != null) return
         val uri = clipboardImage() ?: return
@@ -1000,8 +1001,10 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
                     }
                     stream.use { io.github.nielstron.brushkin.export.ImageImport.firstFrame(it.readBytes()) }
                 }
-                val own = lastCopy?.takeIf { it.first == uri }?.second
-                placeFloating(result.bitmap, "Pasted Layer", own?.let { android.graphics.Point(it.left, it.top) })
+                // Back in place in an image the size of the one it was copied from (usually that one);
+                // in any other image that place means nothing, so it's centered, as inserts are.
+                val own = lastCopy?.takeIf { it.first == uri }
+                placeFloating(result.bitmap, "Pasted Layer", own?.second?.let { android.graphics.Point(it.left, it.top) }, atSize = own?.third)
                 if (result.metadataWarning) imageIssue = ImageIssue.metadata("clipboard image", uri)
             } catch (t: Exception) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
@@ -1161,9 +1164,9 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     }
 
     /** Inserting starts an interactive placement, including when opened from the hand tool. */
-    fun placeFloating(bitmap: android.graphics.Bitmap, name: String, at: android.graphics.Point? = null, matrix: android.graphics.Matrix? = null) {
+    fun placeFloating(bitmap: android.graphics.Bitmap, name: String, at: android.graphics.Point? = null, matrix: android.graphics.Matrix? = null, atSize: android.util.Size? = null) {
         placingFromHand = tool == Tool.NAVIGATE
-        engine.placeFloating(bitmap, name, at, matrix = matrix)
+        engine.placeFloating(bitmap, name, at, matrix = matrix, atSize = atSize)
     }
 
     fun pickColor(c: Int) {
