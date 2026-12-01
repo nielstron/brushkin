@@ -1,0 +1,1 @@
+Images shared from apps like Immich now open in your one editor instead of a second copy. Selections can start beside the image and snap to its edges, as in GIMP. Holding still while painting, erasing or cloning no longer picks a color or moves the clone source. The loupe adapts to your brush size. Pasted images land centered, and text can be placed anywhere right away.
