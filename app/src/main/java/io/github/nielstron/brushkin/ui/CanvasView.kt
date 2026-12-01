@@ -453,7 +453,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     class Gl(val view: android.opengl.GLSurfaceView, val renderer: GlRenderer)
     var gl: Gl? = null
 
-    /** Magnified view of the area under the finger, shown in the top corner away from it. */
+    /** Magnified view of the area under the finger, shown in the top corner away from it ([loupeZoom]). */
     private fun drawLoupe(canvas: Canvas, s: io.github.nielstron.brushkin.engine.Stack) {
         val active = mode == Mode.STROKE || mode == Mode.SHAPE || mode == Mode.PICK || mode == Mode.CROP ||
             mode == Mode.PATH_POINT || mode == Mode.PATH_HANDLE || mode == Mode.PATH_NEW ||
@@ -467,7 +467,9 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
         val box = RectF(left, top, left + size, top + size)
         // Move out of the way if the finger is right under the loupe.
         if (box.contains(touch.x, touch.y)) box.offset(0f, size + margin)
-        val k = (3f).coerceAtMost(48f / scale.coerceAtLeast(1e-3f)).coerceAtLeast(1f)
+        val brush = if (vm.strokeTool.paint != null && (mode == Mode.STROKE || mode == Mode.SHAPE)) vm.settings.size else null
+        val fit = contentBounds?.let { min(it.width() / s.width, it.height() / s.height) } ?: scale
+        val k = loupeZoom(size, brush, fit, scale) / scale
         val clip = Path().apply { addRoundRect(box, 16 * density, 16 * density, Path.Direction.CW) }
 
         val total = scale * k
@@ -1418,3 +1420,12 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
         }
     }
 }
+
+/**
+ * The loupe's zoom, in screen px per image px. It follows the tool, not the view's zoom, so pinching
+ * doesn't change it: a brush (or eraser) of [brush] image px spans a third of the [loupe] px wide
+ * loupe, big ones included; other tools get 3× the fit-to-screen zoom [fit], but never less than the
+ * view's zoom [view] already shows. At most 24 (but not below [view] for other tools).
+ */
+internal fun loupeZoom(loupe: Float, brush: Float?, fit: Float, view: Float): Float =
+    if (brush != null) min(loupe / 3f / brush, 24f) else max(min(3f * fit, 24f), view)
