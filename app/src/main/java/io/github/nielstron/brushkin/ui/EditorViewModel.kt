@@ -403,6 +403,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     var showRulers by mutableStateOf(false)
     var snapGrid by mutableStateOf(false)
     var snapGuides by mutableStateOf(true)
+    var snapCanvasEdges by mutableStateOf(true)
     /** Rounded corners for the rectangle select tool (px). */
     var cornerRadius by mutableStateOf(0f)
     var keepRatio by mutableStateOf(true)

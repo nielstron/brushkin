@@ -248,6 +248,10 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
         var out: Float? = null; var b = best
         if (vm.snapGuides) for (g in engine.stack.guides) if (g.vertical == vertical) { val dd = abs(v - g.pos); if (dd < b) { b = dd; out = g.pos.toFloat() } }
         if (vm.snapGrid && vm.gridSize >= 1f) { val gv = Math.round(v / vm.gridSize) * vm.gridSize; val dd = abs(v - gv); if (dd < b) { b = dd; out = gv } }
+        // GIMP's Snap to Canvas Edges: a selection started near the edge (inside or out) reaches it.
+        if (vm.snapCanvasEdges) for (edge in floatArrayOf(0f, (if (vertical) engine.stack.width else engine.stack.height).toFloat())) {
+            val dd = abs(v - edge); if (dd < b) { b = dd; out = edge }
+        }
         return out?.let { it to b }
     }
 
@@ -259,7 +263,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     /** Move-tool offset with the layer's edges or center snapped to guides / grid. */
     private fun moveDelta(f: io.github.nielstron.brushkin.engine.Floating, d: PointF): PointF {
         var dx = d.x - downDoc.x; var dy = d.y - downDoc.y
-        if (!vm.snapGuides && !vm.snapGrid) return PointF(dx, dy)
+        if (!vm.snapGuides && !vm.snapGrid && !vm.snapCanvasEdges) return PointF(dx, dy)
         val r = RectF(0f, 0f, f.bitmap.width.toFloat(), f.bitmap.height.toFloat()); f.initial.mapRect(r); r.offset(dx, dy)
         val th = 10 * density / scale
         var bx: Pair<Float, Float>? = null
@@ -656,6 +660,14 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
             val r = (24 * density).toInt(); val edge = 48 * density
             val handles = (0 until 4).map { PointF(pts[it * 2], pts[it * 2 + 1]) } + rotateHandle(pts)
             for (h in handles) if (h.x < edge || h.x > width - edge) rects.add(Rect(h.x.toInt() - r, h.y.toInt() - r, h.x.toInt() + r, h.y.toInt() + r))
+        }
+        // Selections can start beside the image, as in GIMP, but at the screen's sides Back took the
+        // drag. Android honors this for at most 200 dp of height per side.
+        if (!vm.navigating && engine.floating == null && (vm.tool == Tool.RECT_SELECT || vm.tool == Tool.ELLIPSE_SELECT || vm.tool == Tool.FREE_SELECT)) {
+            val image = RectF(0f, 0f, engine.stack.width.toFloat(), engine.stack.height.toFloat()).also { viewMatrix.mapRect(it) }
+            val top = image.top.coerceAtLeast(0f).toInt(); val bottom = image.bottom.coerceAtMost(height.toFloat()).toInt()
+            val strip = (48 * density).toInt()
+            if (bottom > top) { rects.add(Rect(0, top, strip, bottom)); rects.add(Rect(width - strip, top, width, bottom)) }
         }
         val key = rects.hashCode()
         if (key != exclusionKey) { exclusionKey = key; systemGestureExclusionRects = rects }

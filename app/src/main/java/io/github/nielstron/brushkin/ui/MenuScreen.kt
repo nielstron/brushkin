@@ -127,6 +127,7 @@ val KEYWORDS = mapOf(
     "Show rulers" to "measure pixels guides",
     "Snap to grid" to "align magnet",
     "Snap to guides" to "align magnet",
+    "Snap to canvas edges" to "align magnet image border selection",
     "New guide (centered)" to "middle center line alignment",
     "Grid spacing…" to "grid size cells",
     "Border…" to "outline ring band around selection edge",
@@ -211,6 +212,7 @@ fun commands(vm: EditorViewModel, info: DocInfo, files: FileActions, view: () ->
         Cmd("View", if (vm.showRulers) "Hide rulers" else "Show rulers", "drag from a ruler to add a guide", run = { vm.showRulers = !vm.showRulers; view()?.invalidate() }),
         Cmd("View", if (vm.snapGrid) "Don't snap to grid" else "Snap to grid", run = { vm.snapGrid = !vm.snapGrid }),
         Cmd("View", if (vm.snapGuides) "Don't snap to guides" else "Snap to guides", run = { vm.snapGuides = !vm.snapGuides }),
+        Cmd("View", if (vm.snapCanvasEdges) "Don't snap to canvas edges" else "Snap to canvas edges", run = { vm.snapCanvasEdges = !vm.snapCanvasEdges }),
         Cmd("Image", "New guide (centered)", "horizontal and vertical", run = { e.addGuide(io.github.nielstron.brushkin.engine.Guide(true, info.width / 2)); e.addGuide(io.github.nielstron.brushkin.engine.Guide(false, info.height / 2)) }),
         Cmd("Image", "Remove all guides", run = { e.clearGuides() }),
 
