@@ -1,9 +1,8 @@
-package io.github.nielstron.brushkin.export
+package io.github.nielstron.brushkin.codec
 
+/** The native decoders. [Decoder] chooses between these and Android's; TIFF pages are read directly. */
 object NativeDecode {
-    init { System.loadLibrary("brushkin_export") }
-    /** Convert the premultiplied pixels in place from an embedded RGB ICC profile to sRGB. */
-    external fun applyRgbProfile(profile: ByteArray, bitmap: android.graphics.Bitmap): Boolean
+    init { System.loadLibrary("brushkin_codec") }
     /** Header [width,height,loop count], followed by [delay milliseconds,ARGB pixels] per frame. */
     external fun gif(data: ByteArray): Array<IntArray>
     /** Single-frame fallback for the Android bitmap decoder. Null for an animation. */

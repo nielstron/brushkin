@@ -166,7 +166,7 @@ static bool decodeColorPng(PngReader &reader, jint targetWidth, jint targetHeigh
 } // namespace
 
 extern "C" JNIEXPORT jobject JNICALL
-Java_io_github_nielstron_brushkin_export_NativeDecode_colorPng(JNIEnv *env, jobject, jbyteArray input, jint width, jint height) {
+Java_io_github_nielstron_brushkin_codec_NativeDecode_colorPng(JNIEnv *env, jobject, jbyteArray input, jint width, jint height) {
   PngReader reader{env, input, env->GetByteArrayElements(input, nullptr), static_cast<size_t>(env->GetArrayLength(input))};
   if (!reader.bytes) return nullptr;
   reader.png = png_create_read_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);

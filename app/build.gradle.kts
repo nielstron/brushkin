@@ -110,6 +110,7 @@ dependencies {
     implementation(composeBom)
     androidTestImplementation(composeBom)
 
+    implementation(project(":codec"))
     implementation("androidx.core:core-ktx:1.18.0")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.10.0")
@@ -124,7 +125,6 @@ dependencies {
     implementation("androidx.emoji2:emoji2-emojipicker:1.5.0")
     // SVG import (Apache-2.0, pure Java).
     implementation("com.caverock:androidsvg-aar:1.4")
-    implementation("org.aomedia.avif.android:avif:1.3.0.841110fd")
     // Object selection: MobileSAM (downloaded on first use) on LiteRT 2 (Apache-2.0) with its GPU
     // accelerator (ML Drift, Apache-2.0). Google Play's ai-delivery library is only used for
     // downloading models/NPU packs through Play, which we don't do: excluded so no proprietary

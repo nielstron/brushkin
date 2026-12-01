@@ -5,7 +5,7 @@ import android.graphics.Color
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import io.github.nielstron.brushkin.export.ImageImport
-import io.github.nielstron.brushkin.export.NativeExport
+import io.github.nielstron.brushkin.codec.NativeExport
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse

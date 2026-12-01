@@ -48,7 +48,7 @@ static void jpegError(j_common_ptr c) {
   longjmp(e->jump, 1);
 }
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_jpeg(
+Java_io_github_nielstron_brushkin_codec_NativeExport_jpeg(
     JNIEnv *env, jobject, jintArray pixels, jint w, jint h, jint quality,
     jint smoothing, jboolean progressive, jboolean arithmetic,
     jboolean optimize, jint restart, jint sampling, jint dct,
@@ -141,7 +141,7 @@ static void pngWrite(png_structp png, png_bytep data, png_size_t n) {
   out->insert(out->end(), data, data + n);
 }
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_png(
+Java_io_github_nielstron_brushkin_codec_NativeExport_png(
     JNIEnv *env, jobject, jintArray pixels, jint w, jint h, jint format,
     jint compression, jboolean interlace) {
   auto src = rgba(env, pixels, w, h);
@@ -190,7 +190,7 @@ Java_io_github_nielstron_brushkin_export_NativeExport_png(
   return bytes(env, out.data(), out.size());
 }
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_webp(
+Java_io_github_nielstron_brushkin_codec_NativeExport_webp(
     JNIEnv *env, jobject, jintArray pixels, jint w, jint h, jboolean lossless,
     jint quality, jint alphaQuality, jint preset, jboolean sharp) {
   auto data = rgba(env, pixels, w, h);
@@ -222,7 +222,7 @@ Java_io_github_nielstron_brushkin_export_NativeExport_webp(
   return result;
 }
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_webpMetadata(
+Java_io_github_nielstron_brushkin_codec_NativeExport_webpMetadata(
     JNIEnv *env, jobject, jbyteArray encoded, jbyteArray exif, jbyteArray xmp,
     jbyteArray profile) {
   auto n = env->GetArrayLength(encoded);
@@ -261,7 +261,7 @@ Java_io_github_nielstron_brushkin_export_NativeExport_webpMetadata(
   return result;
 }
 extern "C" JNIEXPORT jlong JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_animationStart(
+Java_io_github_nielstron_brushkin_codec_NativeExport_animationStart(
     JNIEnv *env, jobject, jint w, jint h, jint loops, jboolean minimize,
     jint distance) {
   WebPAnimEncoderOptions options;
@@ -276,7 +276,7 @@ Java_io_github_nielstron_brushkin_export_NativeExport_animationStart(
   return reinterpret_cast<jlong>(encoder);
 }
 extern "C" JNIEXPORT void JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_animationAdd(
+Java_io_github_nielstron_brushkin_codec_NativeExport_animationAdd(
     JNIEnv *env, jobject, jlong handle, jintArray pixels, jint w, jint h,
     jint timestamp, jboolean lossless, jint quality, jint alphaQuality,
     jint preset, jboolean sharp) {
@@ -299,7 +299,7 @@ Java_io_github_nielstron_brushkin_export_NativeExport_animationAdd(
   WebPPictureFree(&pic);
 }
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_animationFinish(
+Java_io_github_nielstron_brushkin_codec_NativeExport_animationFinish(
     JNIEnv *env, jobject, jlong handle, jint timestamp) {
   auto encoder = reinterpret_cast<WebPAnimEncoder *>(handle);
   WebPData out;
@@ -314,7 +314,7 @@ Java_io_github_nielstron_brushkin_export_NativeExport_animationFinish(
   return result;
 }
 extern "C" JNIEXPORT void JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_animationClose(
+Java_io_github_nielstron_brushkin_codec_NativeExport_animationClose(
     JNIEnv *, jobject, jlong handle) {
   WebPAnimEncoderDelete(reinterpret_cast<WebPAnimEncoder *>(handle));
 }
@@ -333,7 +333,7 @@ static int gifWrite(GifFileType *gif, const GifByteType *data, int n) {
   return n;
 }
 extern "C" JNIEXPORT jlong JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_gifStart(
+Java_io_github_nielstron_brushkin_codec_NativeExport_gifStart(
     JNIEnv *env, jobject, jint w, jint h, jint repeats, jstring comment) {
   auto output = new GifOutput();
   int error;
@@ -360,7 +360,7 @@ Java_io_github_nielstron_brushkin_export_NativeExport_gifStart(
   return reinterpret_cast<jlong>(output);
 }
 extern "C" JNIEXPORT void JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_gifAdd(
+Java_io_github_nielstron_brushkin_codec_NativeExport_gifAdd(
     JNIEnv *env, jobject, jlong handle, jintArray pixels, jint w, jint h,
     jint delay, jint disposal, jboolean interlace) {
   auto output = reinterpret_cast<GifOutput *>(handle);
@@ -427,7 +427,7 @@ Java_io_github_nielstron_brushkin_export_NativeExport_gifAdd(
     fail(env, "GIF encoding failed");
 }
 extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_gifFinish(JNIEnv *env,
+Java_io_github_nielstron_brushkin_codec_NativeExport_gifFinish(JNIEnv *env,
                                                                 jobject,
                                                                 jlong handle) {
   auto out = reinterpret_cast<GifOutput *>(handle);
@@ -441,7 +441,7 @@ Java_io_github_nielstron_brushkin_export_NativeExport_gifFinish(JNIEnv *env,
   return bytes(env, out->data.data(), out->data.size());
 }
 extern "C" JNIEXPORT void JNICALL
-Java_io_github_nielstron_brushkin_export_NativeExport_gifClose(JNIEnv *,
+Java_io_github_nielstron_brushkin_codec_NativeExport_gifClose(JNIEnv *,
                                                                jobject,
                                                                jlong handle) {
   auto out = reinterpret_cast<GifOutput *>(handle);

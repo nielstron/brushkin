@@ -1,8 +1,8 @@
-package io.github.nielstron.brushkin.export
+package io.github.nielstron.brushkin.codec
 
 /** Native entry points expose the same codec settings used by GIMP's file plug-ins. */
 object NativeExport {
-    init { System.loadLibrary("brushkin_export") }
+    init { System.loadLibrary("brushkin_codec") }
     external fun jpeg(pixels: IntArray, width: Int, height: Int, quality: Int, smoothing: Int,
         progressive: Boolean, arithmetic: Boolean, optimize: Boolean, restart: Int, sampling: Int, dct: Int, original: ByteArray?, cmyk: Boolean, resolution: Int): ByteArray
     external fun png(pixels: IntArray, width: Int, height: Int, format: Int, compression: Int, interlace: Boolean): ByteArray

@@ -12,6 +12,7 @@ import com.caverock.androidsvg.SVG
 import java.io.ByteArrayInputStream
 import java.io.Closeable
 import java.io.File
+import io.github.nielstron.brushkin.codec.NativeDecode
 import java.util.zip.GZIPInputStream
 import kotlin.math.roundToInt
 import kotlin.math.sqrt

@@ -1,4 +1,4 @@
-package io.github.nielstron.brushkin.export
+package io.github.nielstron.brushkin.codec
 
 import org.w3c.dom.Document
 import org.w3c.dom.Element
@@ -69,8 +69,8 @@ internal fun pngXmpOrientation(packet: ByteArray): Int? =
         node.textContent.trim().toIntOrNull()?.takeIf { it in 1..8 }
     }
 
-/** Export writes the editor's displayed pixels; keeping the old XMP rotation would rotate them again. */
-internal fun normalizedXmpOrientation(packet: ByteArray): ByteArray {
+/** The packet with its TIFF orientation reset to 1. Exported pixels are already upright; keeping the old XMP rotation would rotate them again. */
+fun normalizedXmpOrientation(packet: ByteArray): ByteArray {
     val parsed = parseXmpOrientation(packet) ?: return packet
     if (parsed.properties.none { (it.textContent.trim().toIntOrNull() ?: 0) in 2..8 }) return packet
     parsed.properties.forEach { it.textContent = "1" }

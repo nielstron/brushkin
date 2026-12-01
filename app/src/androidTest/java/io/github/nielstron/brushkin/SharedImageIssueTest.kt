@@ -9,7 +9,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.core.content.FileProvider
 import androidx.lifecycle.ViewModelProvider
 import androidx.test.platform.app.InstrumentationRegistry
-import io.github.nielstron.brushkin.export.NativeExport
+import io.github.nielstron.brushkin.codec.NativeExport
 import io.github.nielstron.brushkin.ui.EditorViewModel
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertArrayEquals

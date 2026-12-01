@@ -1,4 +1,4 @@
-package io.github.nielstron.brushkin.export
+package io.github.nielstron.brushkin.codec
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder

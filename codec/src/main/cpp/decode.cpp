@@ -44,7 +44,7 @@ static bool budget(JNIEnv *env, int w, int h, int count) {
 }
 
 extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeDecode_webp(JNIEnv *env, jobject,
+Java_io_github_nielstron_brushkin_codec_NativeDecode_webp(JNIEnv *env, jobject,
                                                            jbyteArray encoded) {
   auto b = input(env, encoded);
   WebPData data{b.data(), b.size()};
@@ -273,12 +273,12 @@ static jobjectArray decodeGif(JNIEnv *env, jbyteArray encoded, bool stillOnly) {
   return out;
 }
 extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeDecode_gif(JNIEnv *env, jobject,
+Java_io_github_nielstron_brushkin_codec_NativeDecode_gif(JNIEnv *env, jobject,
                                                           jbyteArray encoded) {
   return decodeGif(env, encoded, false);
 }
 extern "C" JNIEXPORT jobjectArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeDecode_gifStill(JNIEnv *env, jobject,
+Java_io_github_nielstron_brushkin_codec_NativeDecode_gifStill(JNIEnv *env, jobject,
                                                                jbyteArray encoded) {
   return decodeGif(env, encoded, true);
 }
@@ -294,7 +294,7 @@ static void jpegError(j_common_ptr c) {
   longjmp(e->jump, 1);
 }
 extern "C" JNIEXPORT jintArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeDecode_jpeg(JNIEnv *env, jobject,
+Java_io_github_nielstron_brushkin_codec_NativeDecode_jpeg(JNIEnv *env, jobject,
                                                            jbyteArray encoded,
                                                            jint maxDimension,
                                                            jlong maxPixels) {

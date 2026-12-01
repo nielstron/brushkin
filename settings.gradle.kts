@@ -15,4 +15,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Brushkin"
-include(":app")
+include(":app", ":codec")

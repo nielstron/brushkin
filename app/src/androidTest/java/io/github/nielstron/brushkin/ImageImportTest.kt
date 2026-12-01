@@ -3,6 +3,8 @@ package io.github.nielstron.brushkin
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import io.github.nielstron.brushkin.codec.NativeDecode
+import io.github.nielstron.brushkin.codec.NativeExport
 import io.github.nielstron.brushkin.engine.*
 import io.github.nielstron.brushkin.export.*
 import org.junit.Assert.*

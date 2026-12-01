@@ -10,6 +10,12 @@ the libffi dependency revision. To build a local GEGL checkout instead, set
 `BRUSHKIN_GEGL_SOURCE=<path>`; it builds that checkout's committed HEAD.
 `BRUSHKIN_BUILD_JOBS` sets the native build's parallelism (default 6).
 
+Image import and export live in the `:codec` library module (`io.github.nielstron.brushkin.codec`):
+Android's ImageDecoder plus libjpeg-turbo, libpng, giflib, libwebp, libtiff and libavif for the
+files Android rejects or decodes inaccurately, animation frames, TIFF pages, the metadata that
+orients them, and the JPEG, PNG, WebP and GIF encoders. It does not depend on the app or GEGL;
+the app passes in babl's ICC conversion.
+
 ```sh
 ./gradlew :app:testDebugUnitTest :app:assembleDebug
 ```

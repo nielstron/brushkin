@@ -1,6 +1,7 @@
 package io.github.nielstron.brushkin.export
 
 import android.graphics.Bitmap
+import io.github.nielstron.brushkin.codec.NativeExport
 import io.github.nielstron.brushkin.engine.Compositor
 import io.github.nielstron.brushkin.engine.Stack
 

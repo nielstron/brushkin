@@ -113,7 +113,7 @@ bool swapsAxes(uint16_t orientation) {
  * Android decodes itself).
  */
 extern "C" JNIEXPORT jintArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeDecode_tiffPages(JNIEnv *env, jobject, jbyteArray encoded) {
+Java_io_github_nielstron_brushkin_codec_NativeDecode_tiffPages(JNIEnv *env, jobject, jbyteArray encoded) {
   Memory m;
   auto tif = open(env, encoded, m);
   if (!tif)
@@ -150,7 +150,7 @@ Java_io_github_nielstron_brushkin_export_NativeDecode_tiffPages(JNIEnv *env, job
  * within [maxDimension] and [maxPixels].
  */
 extern "C" JNIEXPORT jintArray JNICALL
-Java_io_github_nielstron_brushkin_export_NativeDecode_tiff(JNIEnv *env, jobject, jbyteArray encoded,
+Java_io_github_nielstron_brushkin_codec_NativeDecode_tiff(JNIEnv *env, jobject, jbyteArray encoded,
                                                            jint directory, jint maxDimension,
                                                            jlong maxPixels) {
   Memory m;

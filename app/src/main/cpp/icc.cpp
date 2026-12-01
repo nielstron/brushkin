@@ -8,7 +8,7 @@
 
 // The decoded Android bitmap already contains premultiplied RGBA samples in the file's RGB space.
 extern "C" JNIEXPORT jboolean JNICALL
-Java_io_github_nielstron_brushkin_export_NativeDecode_applyRgbProfile(JNIEnv* env, jobject,
+Java_io_github_nielstron_brushkin_export_NativeIcc_applyRgbProfile(JNIEnv* env, jobject,
                                                                       jbyteArray profile, jobject bitmap) {
     AndroidBitmapInfo info{};
     if (AndroidBitmap_getInfo(env, bitmap, &info) != ANDROID_BITMAP_RESULT_SUCCESS ||
