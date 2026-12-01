@@ -20,6 +20,9 @@ jobs:
         run: python3 -m pip install meson==1.12.1 ninja==1.13.0
       - name: Unit tests
         run: ./gradlew :app:testDebugUnitTest
+      - name: Compile instrumentation tests
+        # They run on a device, locally; this catches code changes that break them.
+        run: ./gradlew :app:compileDebugAndroidTestJavaWithJavac :app:processDebugAndroidTestManifest
       - name: Build
         run: ./gradlew :app:assembleRelease
       - name: No Google Play services / ML Kit / Firebase code in the APK
