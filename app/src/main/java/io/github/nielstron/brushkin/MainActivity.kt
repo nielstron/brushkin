@@ -107,6 +107,7 @@ class MainActivity : ComponentActivity(), FileActions {
         when (intent.action) {
             Intent.ACTION_MAIN -> if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) vm.offerFirstUseTour()
             Intent.ACTION_VIEW, Intent.ACTION_SEND -> {
+                arriving = true
                 vm.deferGuidedTour()
                 incomingUri(intent)?.let { open(it) }
             }
@@ -121,16 +122,24 @@ class MainActivity : ComponentActivity(), FileActions {
 
     private fun prefs() = getSharedPreferences("brushkin", MODE_PRIVATE)
 
+    /** For the review prompt: this start is a visit, unless an image arrives with it ([arriving]). */
+    private var visiting = false
+    private var arriving = false
+
     override fun onStart() {
         super.onStart()
         // The UI is back: undo the tile-cache trim from onTrimMemory (UI_HIDDEN and up).
         NativeGegl.restoreTileCache()
-        if (incomingUri(intent) == null) store.onVisit()
+        visiting = incomingUri(intent) == null
     }
 
     override fun onResume() {
         super.onResume()
         store.resume()
+        // Here, after onNewIntent (and onStart, in whichever order): an image shared to the running
+        // editor isn't a visit, and the review prompt shouldn't come up over it.
+        if (visiting && !arriving) store.onVisit()
+        visiting = false; arriving = false
     }
 
     override fun onDestroy() {
