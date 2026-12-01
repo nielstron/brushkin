@@ -483,7 +483,7 @@ private fun ContextChips(vm: EditorViewModel, hasSelection: Boolean, holder: Can
             t == Tool.CLONE || t == Tool.HEAL -> {
                 Chip(if (vm.cloneSource == null) "Set source" else "New source", vm.settingSource, ToolIcons.target) { vm.settingSource = !vm.settingSource }
                 Chip("Line", vm.lineMode, ToolIcons.line) { vm.lineMode = !vm.lineMode }
-                if (vm.settingSource) Text("Tap the spot to copy from (or long-press anytime)", color = Ui.muted, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterVertically))
+                if (vm.settingSource) Text("Tap the spot to copy from", color = Ui.muted, fontSize = 12.sp, modifier = Modifier.align(Alignment.CenterVertically))
             }
             t == Tool.DODGE_BURN -> {
                 Chip("Dodge", !vm.altEffect) { vm.altEffect = false }

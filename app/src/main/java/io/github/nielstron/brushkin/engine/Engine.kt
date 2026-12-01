@@ -359,8 +359,8 @@ class Engine {
         val target = strokeTarget!!
         val layer = before.active!!
         if (layer.text != null && target === layer.pixels) {
-            // A long press can turn painting into color sampling. Rasterize only when a
-            // committed stroke actually changes the text layer's rendered pixels.
+            // Rasterize only when a committed stroke actually changes the text layer's
+            // rendered pixels (an eraser over empty space keeps the text editable).
             if (changes.values.all { (old, new) -> old != null && new != null && old.sameAs(new) }) {
                 st.cancel(); invalidate(); return@post
             }

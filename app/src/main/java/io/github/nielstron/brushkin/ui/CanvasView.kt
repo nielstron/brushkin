@@ -752,7 +752,6 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     private var maxPointers = 0
     private var moved = false
     private val pointerStarts = SparseArray<PointF>()
-    private val longPress = Runnable { onLongPress() }
 
     // Multi-touch view gesture state.
     private var gStartMatrix = Matrix()
@@ -793,7 +792,6 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 val start = pointerStarts[e.getPointerId(i)] ?: continue
                 if (hypot(e.getX(i) - start.x, e.getY(i) - start.y) > slop) {
                     moved = true
-                    removeCallbacks(longPress)
                     break
                 }
             }
@@ -814,7 +812,6 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 val i = e.actionIndex
                 pointerStarts.put(e.getPointerId(i), PointF(e.getX(i), e.getY(i)))
                 maxPointers = max(maxPointers, e.pointerCount)
-                removeCallbacks(longPress)
                 // A second finger turns whatever started into a view gesture. Strokes that just
                 // started are cancelled so pinching never leaves a dot behind.
                 if (mode == Mode.STROKE) {
@@ -867,7 +864,6 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 }
             }
             MotionEvent.ACTION_UP -> {
-                removeCallbacks(longPress)
                 if (mode == Mode.VIEW || (mode == Mode.PAN && maxPointers >= 2)) {
                     val quick = !effectGesture && e.eventTime - downTime < 300
                     if (quick && maxPointers == 2 && !moved) engine.undo()
@@ -878,7 +874,6 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL -> {
-                removeCallbacks(longPress)
                 if (mode == Mode.STROKE) engine.strokeCancel()
                 mode = Mode.NONE; preview = null; lasso = null; cursor = null
                 invalidate()
@@ -987,7 +982,8 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
             vm.beginPaintStroke(downDoc, pt, vm.settings)
             engine.strokeAdd(listOf(StrokePoint(downDoc.x, downDoc.y, pressure(e), axis(e, MotionEvent.AXIS_TILT, -1), orientation(e, -1), e.eventTime)))
             cursor = PointF(e.x, e.y)
-            if (e.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) postDelayed(longPress, 450)
+            // No long press here: holding still is normal while painting, erasing or cloning. Colors
+            // come from the Color Picker tool or pick mode, the clone source from "New source".
             invalidate()
             return
         }
@@ -1228,21 +1224,6 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
 
     private val layerBoundary = Paint().apply { style = Paint.Style.STROKE; strokeWidth = 1.5f * resources.displayMetrics.density; color = 0xFFFFD54F.toInt(); pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 6f), 0f) }
     private val accentFill = Paint().apply { color = 0xFFFFB547.toInt(); isAntiAlias = true }
-
-    private fun onLongPress() {
-        if (mode != Mode.STROKE || moved) return
-        engine.strokeCancel()
-        if (vm.tool == Tool.CLONE || vm.tool == Tool.HEAL || vm.tool == Tool.PERSPECTIVE_CLONE) {
-            // Long-press = GIMP's Ctrl-click: set the clone source.
-            mode = Mode.IGNORE
-            vm.cloneSource = PointF(downDoc.x, downDoc.y); vm.cloneOffset = null; vm.perspOffset = null
-            performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-            invalidate(); return
-        }
-        mode = Mode.PICK
-        pick(down.x, down.y)
-        performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
-    }
 
     private fun pick(x: Float, y: Float) {
         val d = toDoc(x, y)
