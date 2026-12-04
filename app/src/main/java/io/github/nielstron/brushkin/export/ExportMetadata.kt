@@ -66,12 +66,18 @@ private fun normalizedExif(original:ByteArray?,width:Int,height:Int,thumbnail:By
 
 fun addExportMetadata(encoded:ByteArray,source:Bitmap,options:ImageExportOptions,metadata:ExportMetadata,icc:ByteArray?,background:Int):ByteArray {
     val thumb=if(options.saveThumbnail){val factor=minOf(128f/source.width,128f/source.height,1f);val b=Bitmap.createScaledBitmap(source,maxOf(1,(source.width*factor).toInt()),maxOf(1,(source.height*factor).toInt()),true);try{Ora.encode(b,"jpg",75)}finally{if(b!==source)b.recycle()}}else null
-    fun exportExif(original: ByteArray?) = normalizedExif(original, source.width, source.height, thumb, options.resolution, options.format == ImageFormat.JPEG && options.cmyk)
-    val exif = try {
+    fun exportExif(original: ByteArray?, thumbnail: ByteArray? = thumb) = normalizedExif(original, source.width, source.height, thumbnail, options.resolution, options.format == ImageFormat.JPEG && options.cmyk)
+    var exif = try {
         exportExif(metadata.exif.takeIf { options.saveExif })
     } catch (_: IllegalArgumentException) {
         // Projects written by older versions can contain EXIF that was never validated.
         exportExif(null)
+    }
+    if (options.format == ImageFormat.JPEG && exif != null && EXIF_PREAMBLE.size + exif.size > 65533) {
+        // Original EXIF + new thumbnail can exceed JPEG's 65533-byte APP1 limit; drop the thumbnail first,
+        // and if the original EXIF alone is still too large, fall back to a fresh minimal EXIF block.
+        exif = try { exportExif(metadata.exif.takeIf { options.saveExif }, null) } catch (_: IllegalArgumentException) { null }
+        if (exif != null && EXIF_PREAMBLE.size + exif.size > 65533) exif = exportExif(null)
     }
     val xmp=metadata.xmp.takeIf{options.saveXmp}?.let(::normalizedXmpOrientation);val iptc=metadata.iptc.takeIf{options.saveIptc};val profile=icc.takeIf{options.saveProfile && !(options.format==ImageFormat.JPEG && options.cmyk)}
     val comment=options.comment.takeIf{options.saveComment && it.isNotEmpty()}

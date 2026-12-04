@@ -84,7 +84,9 @@ internal object HistoryStore {
             FileInputStream(file).use { raw ->
                 val head = DataInputStream(raw)
                 if (head.readInt() != MAGIC || head.readLong() != imageLength || head.readLong() != imageModified) return null
-                Reader(DataInputStream(BufferedInputStream(InflaterInputStream(raw), 1 shl 16))).read(name)
+                InflaterInputStream(raw).use { inflated ->
+                    Reader(DataInputStream(BufferedInputStream(inflated, 1 shl 16))).read(name)
+                }
             }
         } catch (t: Throwable) { // Includes running out of memory: losing history must never lose the image.
             android.util.Log.w("Brushkin", "couldn't restore undo history", t)
@@ -171,8 +173,11 @@ internal object HistoryStore {
                     out.writeInt(i); out.writeInt(p.x); out.writeInt(p.y); out.writeInt(p.w); out.writeInt(p.h)
                     out.writeBoolean(p.beforeMissing); out.writeBoolean(p.afterMissing)
                     s.patchPixels[p]?.let { held ->
-                        val raw = IntArray(p.w * p.h).also { held.copyPixelsToBuffer(java.nio.IntBuffer.wrap(it)) }
-                        raw.forEach(out::writeInt)
+                        val count = p.w * p.h
+                        val raw = IntArray(count).also { held.copyPixelsToBuffer(java.nio.IntBuffer.wrap(it)) }
+                        val bytes = ByteArray(count * 4)
+                        ByteBuffer.wrap(bytes).asIntBuffer().put(raw)
+                        out.write(bytes)
                     }
                 }
             }
@@ -236,7 +241,14 @@ internal object HistoryStore {
                 repeat(input.readInt()) {
                     val i = input.readInt(); val x = input.readInt(); val y = input.readInt(); val w = input.readInt(); val h = input.readInt()
                     val beforeMissing = input.readBoolean(); val afterMissing = input.readBoolean()
-                    patches[i] = TilePatch(x, y, w, h, if (w == 0) null else TilePatch.rawBitmap(w, h, IntArray(w * h) { input.readInt() }), beforeMissing, afterMissing)
+                    patches[i] = TilePatch(x, y, w, h, if (w == 0) null else {
+                        val count = w * h
+                        val bytes = ByteArray(count * 4)
+                        input.readFully(bytes)
+                        val raw = IntArray(count)
+                        ByteBuffer.wrap(bytes).asIntBuffer().get(raw)
+                        TilePatch.rawBitmap(w, h, raw)
+                    }, beforeMissing, afterMissing)
                 }
                 TileDiff(target, changes, patches)
             }

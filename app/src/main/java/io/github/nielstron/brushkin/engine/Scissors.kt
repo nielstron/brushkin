@@ -75,8 +75,16 @@ object Scissors {
         }
         // Normalize by a high percentile of the real edges, so every clear edge is cheap (not just
         // the very strongest one in the box).
-        val edges = g.filter { it > gmax * 0.05f }.sorted()
-        val ref = if (edges.isEmpty()) gmax else edges[(edges.size * 0.7f).toInt().coerceAtMost(edges.size - 1)]
+        val thresh = gmax * 0.05f
+        var edgeCount = 0
+        for (v in g) if (v > thresh) edgeCount++
+        val ref = if (edgeCount == 0) gmax else {
+            val edges = FloatArray(edgeCount)
+            var idx = 0
+            for (v in g) if (v > thresh) edges[idx++] = v
+            java.util.Arrays.sort(edges)
+            edges[(edgeCount * 0.7f).toInt().coerceAtMost(edgeCount - 1)]
+        }
         for (i in g.indices) { val t = 1f - (g[i] / ref).coerceAtMost(1f); g[i] = 0.01f + t * t }
         return g
     }

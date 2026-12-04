@@ -33,8 +33,8 @@ fun encodeGifAnimation(stack:Stack,options:ImageExportOptions):ByteArray {
         stack.layers.forEachIndexed { index,layer ->
             accumulated=if(mode(index)==FrameDisposal.COMBINE)accumulated+layer.copy(visible=true) else listOf(layer.copy(visible=true))
             val frame=Compositor.flatten(stack.copy(layers=accumulated))
-            val delay=if(options.forceFrameDelay)options.frameDelay else Regex("\\((\\d+)\\s*ms\\)",RegexOption.IGNORE_CASE).find(layer.name)?.groupValues?.get(1)?.toInt() ?: options.frameDelay
-            val disposal=when(mode((index+1)%stack.layers.size)){FrameDisposal.UNSPECIFIED->0;FrameDisposal.COMBINE->1;FrameDisposal.REPLACE->2}
+            val delay=if(options.forceFrameDelay)options.frameDelay else Regex("\\((\\d+)\\s*ms\\)",RegexOption.IGNORE_CASE).find(layer.name)?.groupValues?.get(1)?.toIntOrNull() ?: options.frameDelay
+            val disposal=if(mode((index+1)%stack.layers.size)==FrameDisposal.COMBINE) 1 else 2
             try{gifFrame(handle,frame,options,delay,disposal)}finally{frame.recycle()}
         }
         return NativeExport.gifFinish(handle)

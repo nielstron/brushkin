@@ -23,7 +23,7 @@ internal val geglSpecs: Map<String, FilterSpec> by lazy {
             val kind = p.getString("kind")
             val options = p.optJSONArray("choices")?.let { choices -> List(choices.length()) { choices.getJSONObject(it) } }.orEmpty()
             // Unbounded native numeric fields are edited as numbers, never as enormous sliders.
-            metadata(p, Param(p.getString("label"), p.getDouble("min").toFloat()..p.getDouble("max").toFloat(), p.getDouble("default").toFloat(),
+            metadata(p, Param(p.getString("label"), representableLower(p.getDouble("min"))..representableUpper(p.getDouble("max")), p.getDouble("default").toFloat(),
                 choices = options.map { it.getDouble("value").toFloat() to it.getString("label") }, nicks = options.map { it.getString("nick") },
                 integral = kind == "int" || kind == "uint" || kind == "seed", toggle = kind == "boolean", seed = kind == "seed",
                 allowedRange = representableLower(p.getDouble("allowedMin"))..representableUpper(p.getDouble("allowedMax")),

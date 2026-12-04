@@ -87,7 +87,7 @@ static std::string utf(JNIEnv *env, jstring value) {
     std::string s(p); env->ReleaseStringUTFChars(value, p); return s;
 }
 static constexpr guint64 minTileCacheSize = 32ull << 20;
-static guint64 fullTileCacheSize = 0;
+static std::atomic<guint64> fullTileCacheSize{0};
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_nielstron_brushkin_engine_NativeGegl_initialize(JNIEnv *env, jobject, jstring operations, jstring bablPath, jstring swapPath) {
     std::lock_guard<std::mutex> lock(gate);
@@ -102,8 +102,9 @@ Java_io_github_nielstron_brushkin_engine_NativeGegl_initialize(JNIEnv *env, jobj
     // live-effect and filter latency there. Use 1/16 of RAM, 32..512 MB (512 MB on 8+ GB phones).
     const long pages = sysconf(_SC_PHYS_PAGES), pageSize = sysconf(_SC_PAGESIZE);
     const guint64 ram = pages > 0 && pageSize > 0 ? guint64(pages) * guint64(pageSize) : 0;
-    fullTileCacheSize = std::min<guint64>(512ull << 20, std::max<guint64>(minTileCacheSize, ram / 16));
-    g_object_set(gegl_config(), "threads", 2, "tile-cache-size", fullTileCacheSize, nullptr);
+    const guint64 full = std::min<guint64>(512ull << 20, std::max<guint64>(minTileCacheSize, ram / 16));
+    g_object_set(gegl_config(), "threads", 2, "tile-cache-size", full, nullptr);
+    fullTileCacheSize.store(full, std::memory_order_release);
 }
 // Loads the vendor's OpenCL driver and compiles GEGL's color kernels, so it must stay off the main
 // thread. Holding `gate` keeps renders from seeing OpenCL half set up; they wait, then use the GPU.
@@ -118,8 +119,9 @@ Java_io_github_nielstron_brushkin_engine_NativeGegl_enableOpenCl(JNIEnv *, jobje
 // `gate`: GEGL's cache has its own lock, and the main thread must not wait for a render.
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_nielstron_brushkin_engine_NativeGegl_shrinkTileCache(JNIEnv *, jobject, jboolean shrink) {
-    if (!fullTileCacheSize) return;
-    g_object_set(gegl_config(), "tile-cache-size", shrink ? minTileCacheSize : fullTileCacheSize, nullptr);
+    const guint64 full = fullTileCacheSize.load(std::memory_order_acquire);
+    if (!full) return;
+    g_object_set(gegl_config(), "tile-cache-size", shrink ? minTileCacheSize : full, nullptr);
 }
 static bool bevelOpenClEligible(JNIEnv *env, jint width, jobjectArray keys,
                                 const std::vector<jdouble> &params) {
@@ -296,29 +298,33 @@ static void uploadArgb(JNIEnv *env, jintArray pixels, GeglBuffer *buffer, const 
     g_object_get(buffer, "tile-height", &tileHeight, nullptr);
     const int tileRows = (int)std::max<int64_t>(1, BAND_PIXELS / (int64_t(rect.width)*tileHeight));
     const int rows = tileRows*tileHeight;
-    std::unique_ptr<uint32_t[]> band(new uint32_t[size_t(std::min(rows, rect.height)) * rect.width]);
+    thread_local std::vector<uint32_t> band;
+    const size_t needed = size_t(std::min(rows, rect.height)) * rect.width;
+    if (band.size() < needed) band.resize(needed);
     for (int y=0; y<rect.height; y+=rows) {
         const int n = std::min(rows, rect.height-y);
         const jsize count = n*rect.width;
-        env->GetIntArrayRegion(pixels, y*rect.width, count, reinterpret_cast<jint *>(band.get()));
+        env->GetIntArrayRegion(pixels, y*rect.width, count, reinterpret_cast<jint *>(band.data()));
         for (jsize i=0; i<count; i++) band[i] = argbToRgba(band[i]);
         const GeglRectangle r{rect.x, rect.y+y, rect.width, n};
-        gegl_buffer_set(buffer, &r, 0, rgbaU8(), band.get(), GEGL_AUTO_ROWSTRIDE);
+        gegl_buffer_set(buffer, &r, 0, rgbaU8(), band.data(), GEGL_AUTO_ROWSTRIDE);
     }
 }
 // Copies a w×h region of an RGBA image (row stride `stride` pixels, starting at src) into pixels
 // as ARGB ints with row stride w.
 static void downloadArgb(JNIEnv *env, const uint32_t *src, int stride, int w, int h, jintArray pixels) {
     const int rows = (int)std::max<int64_t>(1, BAND_PIXELS / w);
-    std::unique_ptr<uint32_t[]> band(new uint32_t[size_t(std::min(rows, h)) * w]);
+    thread_local std::vector<uint32_t> band;
+    const size_t needed = size_t(std::min(rows, h)) * w;
+    if (band.size() < needed) band.resize(needed);
     for (int y=0; y<h; y+=rows) {
         const int n = std::min(rows, h-y);
         for (int r=0; r<n; r++) {
             const uint32_t *in = src + int64_t(y+r)*stride;
-            uint32_t *out = band.get() + int64_t(r)*w;
+            uint32_t *out = band.data() + int64_t(r)*w;
             for (int x=0; x<w; x++) out[x] = swapRB(in[x]);
         }
-        env->SetIntArrayRegion(pixels, y*w, n*w, reinterpret_cast<const jint *>(band.get()));
+        env->SetIntArrayRegion(pixels, y*w, n*w, reinterpret_cast<const jint *>(band.data()));
     }
 }
 

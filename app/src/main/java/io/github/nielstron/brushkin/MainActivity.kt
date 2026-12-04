@@ -104,6 +104,7 @@ class MainActivity : ComponentActivity(), FileActions {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         when (intent.action) {
             Intent.ACTION_MAIN -> if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) vm.offerFirstUseTour()
             Intent.ACTION_VIEW, Intent.ACTION_SEND -> {
@@ -254,8 +255,11 @@ class MainActivity : ComponentActivity(), FileActions {
                 pending = null
                 store.recordExport()
                 vm.exportedImage = io.github.nielstron.brushkin.ui.ExportedImage(uri, options.format.mime)
+            } catch (e: CancellationException) {
+                pending?.let { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { contentResolver.delete(it, null, null) } }
+                throw e
             } catch (t: Throwable) {
-                pending?.let { withContext(Dispatchers.IO) { contentResolver.delete(it, null, null) } }
+                pending?.let { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { contentResolver.delete(it, null, null) } }
                 vm.messages.tryEmit("Export failed: ${t.message}")
             } finally { vm.exportStatus = null }
         }
@@ -271,14 +275,19 @@ class MainActivity : ComponentActivity(), FileActions {
         lifecycleScope.launch {
             try {
                 val bmp = vm.engine.flattened()
-                val file = withContext(Dispatchers.IO) {
-                    val dir = File(cacheDir, "share").apply { mkdirs() }
-                    File(dir, "${vm.engine.docName.substringBeforeLast('.')}.png").also { f -> f.outputStream().use { it.write(Ora.encode(bmp, "png")) } }
-                }
+                val file = try {
+                    withContext(Dispatchers.IO) {
+                        val dir = File(cacheDir, "share").apply { mkdirs() }
+                        val safeName = vm.engine.docName.substringAfterLast('/').substringAfterLast('\\').substringBeforeLast('.').ifEmpty { "image" }
+                        File(dir, "$safeName.png").also { f -> f.outputStream().use { it.write(Ora.encode(bmp, "png")) } }
+                    }
+                } finally { bmp.recycle() }
                 val uri = FileProvider.getUriForFile(this@MainActivity, "$packageName.files", file)
                 startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                     type = "image/png"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 }, "Share image"))
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 vm.messages.tryEmit("Share failed: ${t.message}")
             }
@@ -446,8 +455,10 @@ class MainActivity : ComponentActivity(), FileActions {
                 throw e
             } catch (e: Exception) {
                 vm.imageIssue = ImageIssue.failed(name, uri, e)
+                vm.ensureRestored()
             } catch (e: OutOfMemoryError) {
                 vm.imageIssue = ImageIssue.failed(name, uri, e)
+                vm.ensureRestored()
             } finally { vm.importStatus=null; vm.startupLoading=false }
         }
     }
@@ -465,6 +476,8 @@ class MainActivity : ComponentActivity(), FileActions {
                 withContext(Dispatchers.IO) { contentResolver.openOutputStream(uri, "wt")!!.use { io.github.nielstron.brushkin.engine.Xcf.write(snap, it) } }
                 nameAfter(uri)
                 vm.messages.tryEmit("Saved for GIMP")
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 vm.messages.tryEmit("Save failed: ${t.message}")
             }
@@ -478,6 +491,8 @@ class MainActivity : ComponentActivity(), FileActions {
                 withContext(Dispatchers.IO) { contentResolver.openOutputStream(uri, "wt")!!.use { Ora.write(snap, it) } }
                 nameAfter(uri)
                 vm.messages.tryEmit("Project saved")
+            } catch (e: CancellationException) {
+                throw e
             } catch (t: Throwable) {
                 vm.messages.tryEmit("Save failed: ${t.message}")
             }

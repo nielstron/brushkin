@@ -87,8 +87,8 @@ data class Symmetry(val kind: Kind, val cx: Float, val cy: Float, val segments: 
         val dx = x - cx; val dy = y - cy
         return when (kind) {
             Kind.MIRROR_H -> listOf(floatArrayOf(x, y, 0f, 0f), floatArrayOf(cx - dx, y, 0f, 1f))
-            Kind.MIRROR_V -> listOf(floatArrayOf(x, y, 0f, 0f), floatArrayOf(x, cy - dy, 0f, 1f))
-            Kind.MIRROR_BOTH -> listOf(floatArrayOf(x, y, 0f, 0f), floatArrayOf(cx - dx, y, 0f, 1f), floatArrayOf(x, cy - dy, 0f, 1f), floatArrayOf(cx - dx, cy - dy, 180f, 0f))
+            Kind.MIRROR_V -> listOf(floatArrayOf(x, y, 0f, 0f), floatArrayOf(x, cy - dy, 180f, 1f))
+            Kind.MIRROR_BOTH -> listOf(floatArrayOf(x, y, 0f, 0f), floatArrayOf(cx - dx, y, 0f, 1f), floatArrayOf(x, cy - dy, 180f, 1f), floatArrayOf(cx - dx, cy - dy, 180f, 0f))
             Kind.MANDALA -> List(segments.coerceIn(2, 64)) { k ->
                 val a = (2 * Math.PI * k / segments.coerceIn(2, 64)); val c = kotlin.math.cos(a).toFloat(); val sn = kotlin.math.sin(a).toFloat()
                 floatArrayOf(cx + dx * c - dy * sn, cy + dx * sn + dy * c, Math.toDegrees(a).toFloat(), 0f)
@@ -232,6 +232,10 @@ class StrokeOp(
     // Smudge state.
     private var smudgeBuf: Bitmap? = null
     private var smudgeTmp: Bitmap? = null
+    private var smudgeStamp: Bitmap? = null
+    private val smudgeCanvas = Canvas()
+    private val smudgeMixPaint = Paint()
+    private val smudgeApplyPaint = Paint()
 
     private val dirty = HashSet<Int>()
     /** Per dirty tile: the tile-local area this batch's dabs drew into (recompositing is clipped to it). */
@@ -442,11 +446,14 @@ class StrokeOp(
         val orig = session.original(i)
         val sc = effectScratch
         val c2 = Canvas(sc)
+        val clip = if (i in composited) dirtyArea[i] else null
         sc.eraseColor(0)
+        if (clip != null) c2.clipRect(clip)
         c2.drawBitmap(effectTile(i), 0f, 0f, null)
         MaskOps.apply(c2, buf[i]!!, 0f, 0f)
         if (selection != null) MaskOps.apply(c2, selection.mask, -target.tileX(i).toFloat(), -target.tileY(i).toFloat())
-        LinearTile.composite(tile, orig, target.fill) { c -> c.drawBitmap(sc, 0f, 0f, effectPaint) }
+        LinearTile.composite(tile, orig, target.fill, clip) { c -> c.drawBitmap(sc, 0f, 0f, effectPaint) }
+        composited.add(i)
         target.touched(i)
     }
 
@@ -478,45 +485,58 @@ class StrokeOp(
     private fun smudgeDab(dst: RectF, ir: Rect, alpha: Float) {
         val d = max(1, ir.width().coerceAtLeast(ir.height()))
         val size = max(d, 2)
-        if (smudgeBuf == null || smudgeBuf!!.width != size) {
-            smudgeBuf = null
+        if (smudgeTmp == null || smudgeTmp!!.width != size) {
+            smudgeBuf?.recycle(); smudgeBuf = null
+            smudgeTmp?.recycle()
+            smudgeStamp?.recycle()
             smudgeTmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            smudgeStamp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         }
         val tmp = smudgeTmp!!
         // Sample what's under the dab.
         tmp.eraseColor(0)
-        val c = Canvas(tmp)
+        smudgeCanvas.setBitmap(tmp)
         target.forTilesIn(ir) { i ->
             val t = target.tiles[i] ?: return@forTilesIn
-            c.drawBitmap(t, (target.tileX(i) - ir.left).toFloat(), (target.tileY(i) - ir.top).toFloat(), null)
+            smudgeCanvas.drawBitmap(t, (target.tileX(i) - ir.left).toFloat(), (target.tileY(i) - ir.top).toFloat(), null)
         }
         val sb = smudgeBuf
         if (sb == null) {
+            smudgeCanvas.setBitmap(null)
             smudgeBuf = tmp.copy(Bitmap.Config.ARGB_8888, true)
             return
         }
-        // Mix carried paint with what's under the brush.
-        val mixed = sb.copy(Bitmap.Config.ARGB_8888, true)
-        Canvas(mixed).drawBitmap(tmp, 0f, 0f, Paint().apply { this.alpha = ((1f - s.rate) * 255).roundToInt() })
-        smudgeBuf = mixed
+        // Mix carried paint with what's under the brush in place.
+        smudgeMixPaint.alpha = ((1f - s.rate) * 255).roundToInt()
+        smudgeCanvas.setBitmap(sb)
+        smudgeCanvas.drawBitmap(tmp, 0f, 0f, smudgeMixPaint)
         // Shape by the tip and apply.
-        val stamp = mixed.copy(Bitmap.Config.ARGB_8888, true)
-        val sc = Canvas(stamp)
-        MaskOps.apply(sc, tip, RectF(dst.left - ir.left, dst.top - ir.top, dst.right - ir.left, dst.bottom - ir.top))
-        if (selection != null) MaskOps.apply(sc, selection.mask, -ir.left.toFloat(), -ir.top.toFloat())
-        val p = Paint().apply { this.alpha = (alpha * s.opacity * 255).roundToInt() }
-        if (lockAlpha) p.xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+        val stamp = smudgeStamp!!
+        stamp.eraseColor(0)
+        smudgeCanvas.setBitmap(stamp)
+        smudgeCanvas.drawBitmap(sb, 0f, 0f, null)
+        MaskOps.apply(smudgeCanvas, tip, RectF(dst.left - ir.left, dst.top - ir.top, dst.right - ir.left, dst.bottom - ir.top))
+        if (selection != null) MaskOps.apply(smudgeCanvas, selection.mask, -ir.left.toFloat(), -ir.top.toFloat())
+        smudgeCanvas.setBitmap(null)
+        smudgeApplyPaint.alpha = (alpha * s.opacity * 255).roundToInt()
+        smudgeApplyPaint.xfermode = if (lockAlpha) PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP) else null
         target.forTilesIn(ir) { i ->
             val t = session.writable(i)
             canvas.setBitmap(t)
-            canvas.drawBitmap(stamp, (ir.left - target.tileX(i)).toFloat(), (ir.top - target.tileY(i)).toFloat(), p)
+            canvas.drawBitmap(stamp, (ir.left - target.tileX(i)).toFloat(), (ir.top - target.tileY(i)).toFloat(), smudgeApplyPaint)
             target.touched(i)
         }
         canvas.setBitmap(null)
     }
 
-    fun finish(): Map<Int, Pair<Bitmap?, Bitmap?>> = session.finish()
-    fun cancel() = session.cancel()
+    private fun releaseSmudge() {
+        smudgeBuf?.recycle(); smudgeBuf = null
+        smudgeTmp?.recycle(); smudgeTmp = null
+        smudgeStamp?.recycle(); smudgeStamp = null
+    }
+
+    fun finish(): Map<Int, Pair<Bitmap?, Bitmap?>> { releaseSmudge(); return session.finish() }
+    fun cancel() { releaseSmudge(); session.cancel() }
 
     companion object {
         fun isTap(points: List<StrokePoint>) = points.size < 2 || points.all { abs(it.x - points[0].x) < 1 && abs(it.y - points[0].y) < 1 }

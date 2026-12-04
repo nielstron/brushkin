@@ -48,28 +48,45 @@ class ModelStore(private val context: Context) {
             val part = File(target.parentFile, "${m.name}.part")
             val md = MessageDigest.getInstance("SHA-256")
             var url = URL(m.url)
-            var conn: HttpURLConnection
-            // Follow GitHub's redirect to its download host (HttpURLConnection won't switch hosts).
-            while (true) {
-                conn = (url.openConnection() as HttpURLConnection).apply { instanceFollowRedirects = false; connectTimeout = 15_000; readTimeout = 30_000 }
-                if (conn.responseCode in 300..399) { url = URL(url, conn.getHeaderField("Location")); conn.disconnect(); continue }
-                break
-            }
-            if (conn.responseCode != 200) throw ModelUnavailable("Download failed (HTTP ${conn.responseCode})")
-            conn.inputStream.use { input ->
-                part.outputStream().use { out ->
-                    val buf = ByteArray(1 shl 16)
-                    while (true) {
-                        ensureActive() // cancelled by the user
-                        val n = input.read(buf); if (n < 0) break
-                        out.write(buf, 0, n); md.update(buf, 0, n); done += n
-                        progress((done / total).coerceAtMost(1f))
+            var conn: HttpURLConnection? = null
+            try {
+                // Follow GitHub's redirect to its download host (HttpURLConnection won't switch hosts).
+                var hops = 0
+                while (true) {
+                    val c = (url.openConnection() as HttpURLConnection).apply { instanceFollowRedirects = false; connectTimeout = 15_000; readTimeout = 30_000 }
+                    conn = c
+                    if (c.responseCode in 300..399) {
+                        val loc = c.getHeaderField("Location")
+                        c.disconnect(); conn = null
+                        if (loc == null || ++hops > 10) throw ModelUnavailable("Download redirect failed")
+                        url = URL(url, loc)
+                        continue
+                    }
+                    break
+                }
+                val activeConn = conn!!
+                if (activeConn.responseCode != 200) throw ModelUnavailable("Download failed (HTTP ${activeConn.responseCode})")
+                activeConn.inputStream.use { input ->
+                    part.outputStream().use { out ->
+                        val buf = ByteArray(1 shl 16)
+                        while (true) {
+                            ensureActive() // cancelled by the user
+                            val n = input.read(buf); if (n < 0) break
+                            out.write(buf, 0, n); md.update(buf, 0, n); done += n
+                            progress((done / total).coerceAtMost(1f))
+                        }
                     }
                 }
+                val hex = md.digest().joinToString("") { "%02x".format(it) }
+                if (hex != m.sha256) throw ModelUnavailable("The downloaded model is corrupt; try again")
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) throw ModelUnavailable("Could not save the downloaded model")
+            } catch (t: Throwable) {
+                part.delete()
+                throw t
+            } finally {
+                conn?.disconnect()
             }
-            val hex = md.digest().joinToString("") { "%02x".format(it) }
-            if (hex != m.sha256) { part.delete(); throw ModelUnavailable("The downloaded model is corrupt; try again") }
-            part.renameTo(target)
         }
         progress(1f)
     }
@@ -77,7 +94,7 @@ class ModelStore(private val context: Context) {
     // ------------------------------------------------------------------ running
 
     private var env: Environment? = null
-    fun env(): Environment = env ?: Environment.create(context).also { env = it }
+    @Synchronized fun env(): Environment = env ?: Environment.create(context).also { env = it }
 
     /** Whether this device has a GPU LiteRT can use. */
     val hasGpu: Boolean by lazy { runCatching<Boolean> { env().getAvailableAccelerators().contains(Accelerator.GPU) }.getOrDefault(false) }

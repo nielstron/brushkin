@@ -42,12 +42,17 @@ class DepthBlurFilter(
             }
         }
         // Blend between a few blurred copies (keeping only two at a time) by each pixel's amount.
+        var maxAmount = 0f
+        for (a in amount) if (a > maxAmount) maxAmount = a
         val levels = floatArrayOf(0f, 0.08f, 0.2f, 0.4f, 0.7f, 1f)
         val out = src.copyOf()
         var prev = src
+        var prevRadius = 0
         for (li in 1 until levels.size) {
             val lo = levels[li - 1]; val hi = levels[li]
-            val cur = blurArgb(src, w, h, (radius * hi).roundToInt().coerceAtLeast(1))
+            if (lo >= maxAmount) break
+            val r = (radius * hi).roundToInt().coerceAtLeast(1)
+            val cur = if (r == prevRadius) prev else blurArgb(src, w, h, r)
             parallelRows(h) { y0, y1 ->
                 for (i in y0 * w until y1 * w) {
                     val a = amount[i]
@@ -56,6 +61,7 @@ class DepthBlurFilter(
                 }
             }
             prev = cur
+            prevRadius = r
         }
         return out
     }

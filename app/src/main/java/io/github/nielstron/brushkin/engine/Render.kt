@@ -35,6 +35,8 @@ class Floating(
     /** The whole (flattened) image is being transformed: layers aren't drawn, and applying transforms them all. */
     val wholeImage: Boolean = false,
     val liftedMask: LiftedMask? = null,
+    /** Mesh-deformed (Warp / Cage): must be rasterized on commit rather than re-rendered from TextSpec. */
+    val deformed: Boolean = false,
 ) {
     /** Transform tools supply the handles for lifted content. Inserts and pastes use placement handles. */
     val isTransform get() = targetLayerId != null || wholeImage
@@ -183,13 +185,17 @@ object Compositor {
     fun flatten(stack: Stack, background: Int? = null, region: android.graphics.Rect? = null): Bitmap {
         val r = region ?: android.graphics.Rect(0, 0, stack.width, stack.height)
         val lin = Bitmap.createBitmap(r.width(), r.height(), Bitmap.Config.RGBA_F16, true, android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.LINEAR_EXTENDED_SRGB))
-        val c = Canvas(lin)
-        if (background != null) c.drawColor(background)
-        c.translate(-r.left.toFloat(), -r.top.toFloat())
-        drawLinear(c, stack, stack.layers, RectF(r))
-        val out = Bitmap.createBitmap(r.width(), r.height(), Bitmap.Config.ARGB_8888)
-        Canvas(out).drawBitmap(lin, 0f, 0f, null)
-        return out
+        try {
+            val c = Canvas(lin)
+            if (background != null) c.drawColor(background)
+            c.translate(-r.left.toFloat(), -r.top.toFloat())
+            drawLinear(c, stack, stack.layers, RectF(r))
+            val out = Bitmap.createBitmap(r.width(), r.height(), Bitmap.Config.ARGB_8888)
+            Canvas(out).drawBitmap(lin, 0f, 0f, null)
+            return out
+        } finally {
+            lin.recycle()
+        }
     }
 
     /** The whole image scaled down to at most [maxDim] pixels across, without compositing at full size first. */
@@ -228,23 +234,34 @@ object Compositor {
             if (mask != null) {
                 // Mask values are coverage, not color: turn each tile into an alpha mask first so
                 // no color conversion touches them.
-                for (i in mask.tiles.indices) {
-                    val t = mask.tiles[i] ?: continue
-                    val x = mask.tileX(i).toFloat(); val y = mask.tileY(i).toFloat()
-                    if (x > visible.right || y > visible.bottom || x + TILE < visible.left || y + TILE < visible.top) continue
-                    MaskOps.multiply(canvas, toAlpha(t), x, y)
+                val px = IntArray(TILE * TILE)
+                val alphaTile = Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ALPHA_8)
+                val bytes = ByteArray(alphaTile.rowBytes * TILE)
+                val buf = java.nio.ByteBuffer.wrap(bytes)
+                try {
+                    for (i in mask.tiles.indices) {
+                        val t = mask.tiles[i] ?: continue
+                        val x = mask.tileX(i).toFloat(); val y = mask.tileY(i).toFloat()
+                        if (x > visible.right || y > visible.bottom || x + TILE < visible.left || y + TILE < visible.top) continue
+                        toAlpha(t, px, bytes, buf, alphaTile)
+                        MaskOps.multiply(canvas, alphaTile, x, y)
+                    }
+                } finally {
+                    alphaTile.recycle()
                 }
             }
             if (needsLayer) canvas.restore()
         }
     }
 
-    private fun toAlpha(t: Bitmap): Bitmap {
-        val px = IntArray(TILE * TILE); t.getPixels(px, 0, TILE, 0, 0, TILE, TILE)
-        val a = Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ALPHA_8)
-        val bytes = ByteArray(a.rowBytes * TILE)
-        for (y in 0 until TILE) for (x in 0 until TILE) bytes[y * a.rowBytes + x] = luma(px[y * TILE + x]).toByte()
-        a.copyPixelsFromBuffer(java.nio.ByteBuffer.wrap(bytes))
-        return a
+    private fun toAlpha(t: Bitmap, px: IntArray, bytes: ByteArray, buf: java.nio.ByteBuffer, a: Bitmap) {
+        t.getPixels(px, 0, TILE, 0, 0, TILE, TILE)
+        val rowBytes = a.rowBytes
+        for (y in 0 until TILE) {
+            val dstRow = y * rowBytes; val srcRow = y * TILE
+            for (x in 0 until TILE) bytes[dstRow + x] = luma(px[srcRow + x]).toByte()
+        }
+        buf.rewind()
+        a.copyPixelsFromBuffer(buf)
     }
 }

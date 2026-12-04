@@ -22,10 +22,16 @@ static jbyteArray bytes(JNIEnv *env, const unsigned char *data, size_t n) {
 }
 static std::vector<unsigned char> rgba(JNIEnv *env, jintArray pixels, int w,
                                        int h, bool white = false) {
-  std::vector<jint> src(w * h);
-  env->GetIntArrayRegion(pixels, 0, w * h, src.data());
-  std::vector<unsigned char> out(w * h * (white ? 3 : 4));
-  for (size_t i = 0; i < src.size(); i++) {
+  if (w <= 0 || h <= 0 ||
+      static_cast<int64_t>(w) * h > env->GetArrayLength(pixels)) {
+    fail(env, "Invalid image dimensions");
+    return {};
+  }
+  const size_t count = static_cast<size_t>(w) * h;
+  std::vector<jint> src(count);
+  env->GetIntArrayRegion(pixels, 0, static_cast<jsize>(count), src.data());
+  std::vector<unsigned char> out(count * (white ? 3 : 4));
+  for (size_t i = 0; i < count; i++) {
     unsigned int p = src[i], a = p >> 24;
     int channels = white ? 3 : 4;
     for (int c = 0; c < 3; c++) {
@@ -47,42 +53,56 @@ static void jpegError(j_common_ptr c) {
   (*c->err->format_message)(c, e->message);
   longjmp(e->jump, 1);
 }
-extern "C" JNIEXPORT jbyteArray JNICALL
-Java_io_github_nielstron_brushkin_codec_NativeExport_jpeg(
-    JNIEnv *env, jobject, jintArray pixels, jint w, jint h, jint quality,
-    jint smoothing, jboolean progressive, jboolean arithmetic,
-    jboolean optimize, jint restart, jint sampling, jint dct,
-    jbyteArray original, jboolean cmyk, jint resolution) {
-  auto data = rgba(env, pixels, w, h, true);
-  if (cmyk) {
-    std::vector<unsigned char> separated(w * h * 4);
-    for (int i = 0; i < w * h; i++) {
-      unsigned int max = data[i * 3];
-      if (data[i * 3 + 1] > max)
-        max = data[i * 3 + 1];
-      if (data[i * 3 + 2] > max)
-        max = data[i * 3 + 2];
-      for (int c = 0; c < 3; c++)
-        separated[i * 4 + c] =
-            max ? (data[i * 3 + c] * 255 + max / 2) / max : 255;
-      separated[i * 4 + 3] = max;
-    }
-    data.swap(separated);
+struct QuantTables {
+  bool present[NUM_QUANT_TBLS]{};
+  unsigned int values[NUM_QUANT_TBLS][DCTSIZE2]{};
+};
+static bool readQuantTables(const unsigned char *encoded, size_t n,
+                            QuantTables &tables, char *message) {
+  jpeg_decompress_struct d{};
+  JpegError error{};
+  d.err = jpeg_std_error(&error.pub);
+  error.pub.error_exit = jpegError;
+  if (setjmp(error.jump)) {
+    jpeg_destroy_decompress(&d);
+    std::strncpy(message, error.message, JMSG_LENGTH_MAX);
+    message[JMSG_LENGTH_MAX - 1] = '\0';
+    return false;
   }
+  jpeg_create_decompress(&d);
+  jpeg_mem_src(&d, encoded, n);
+  jpeg_read_header(&d, TRUE);
+  for (int i = 0; i < NUM_QUANT_TBLS; i++)
+    if (d.quant_tbl_ptrs[i]) {
+      tables.present[i] = true;
+      for (int j = 0; j < DCTSIZE2; j++)
+        tables.values[i][j] = d.quant_tbl_ptrs[i]->quantval[j];
+    }
+  jpeg_destroy_decompress(&d);
+  return true;
+}
+struct JpegBuffer {
+  unsigned char *data = nullptr;
+  unsigned long size = 0;
+};
+static bool encodeJpegBuffer(const unsigned char *data, int w, int h,
+                             int quality, int smoothing, bool progressive,
+                             bool arithmetic, bool optimize, int restart,
+                             int sampling, int dct,
+                             const QuantTables *tables, bool cmyk,
+                             int resolution, JpegBuffer &out, char *message) {
   jpeg_compress_struct c{};
   JpegError error{};
   c.err = jpeg_std_error(&error.pub);
   error.pub.error_exit = jpegError;
-  unsigned char *out = nullptr;
-  unsigned long size = 0;
   if (setjmp(error.jump)) {
     jpeg_destroy_compress(&c);
-    free(out);
-    fail(env, error.message);
-    return nullptr;
+    std::strncpy(message, error.message, JMSG_LENGTH_MAX);
+    message[JMSG_LENGTH_MAX - 1] = '\0';
+    return false;
   }
   jpeg_create_compress(&c);
-  jpeg_mem_dest(&c, &out, &size);
+  jpeg_mem_dest(&c, &out.data, &out.size);
   c.image_width = w;
   c.image_height = h;
   c.input_components = cmyk ? 4 : 3;
@@ -94,25 +114,10 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_jpeg(
   if (cmyk)
     c.write_Adobe_marker = TRUE;
   jpeg_set_quality(&c, quality, TRUE);
-  if (original) { // Reuse original quantization tables, as GIMP's "original
-                  // quality" option does.
-    auto n = env->GetArrayLength(original);
-    std::vector<unsigned char> encoded(n);
-    env->GetByteArrayRegion(original, 0, n,
-                            reinterpret_cast<jbyte *>(encoded.data()));
-    jpeg_decompress_struct d{};
-    d.err = &error.pub;
-    jpeg_create_decompress(&d);
-    jpeg_mem_src(&d, encoded.data(), n);
-    jpeg_read_header(&d, TRUE);
+  if (tables) {
     for (int i = 0; i < NUM_QUANT_TBLS; i++)
-      if (d.quant_tbl_ptrs[i]) {
-        unsigned int table[DCTSIZE2];
-        for (int j = 0; j < DCTSIZE2; j++)
-          table[j] = d.quant_tbl_ptrs[i]->quantval[j];
-        jpeg_add_quant_table(&c, i, table, 100, TRUE);
-      }
-    jpeg_destroy_decompress(&d);
+      if (tables->present[i])
+        jpeg_add_quant_table(&c, i, tables->values[i], 100, TRUE);
   }
   c.smoothing_factor = smoothing;
   c.optimize_coding = optimize;
@@ -126,33 +131,116 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_jpeg(
   if (progressive)
     jpeg_simple_progression(&c);
   jpeg_start_compress(&c, TRUE);
+  const size_t stride = static_cast<size_t>(w) * (cmyk ? 4 : 3);
   while (c.next_scanline < c.image_height) {
-    JSAMPROW row = data.data() + c.next_scanline * w * (cmyk ? 4 : 3);
+    JSAMPROW row = const_cast<unsigned char *>(data) +
+                   static_cast<size_t>(c.next_scanline) * stride;
     jpeg_write_scanlines(&c, &row, 1);
   }
   jpeg_finish_compress(&c);
-  auto result = bytes(env, out, size);
   jpeg_destroy_compress(&c);
-  free(out);
+  return true;
+}
+extern "C" JNIEXPORT jbyteArray JNICALL
+Java_io_github_nielstron_brushkin_codec_NativeExport_jpeg(
+    JNIEnv *env, jobject, jintArray pixels, jint w, jint h, jint quality,
+    jint smoothing, jboolean progressive, jboolean arithmetic,
+    jboolean optimize, jint restart, jint sampling, jint dct,
+    jbyteArray original, jboolean cmyk, jint resolution) {
+  auto data = rgba(env, pixels, w, h, true);
+  if (data.empty())
+    return nullptr;
+  const size_t count = static_cast<size_t>(w) * h;
+  if (cmyk) {
+    std::vector<unsigned char> separated(count * 4);
+    for (size_t i = 0; i < count; i++) {
+      unsigned int max = data[i * 3];
+      if (data[i * 3 + 1] > max)
+        max = data[i * 3 + 1];
+      if (data[i * 3 + 2] > max)
+        max = data[i * 3 + 2];
+      for (int c = 0; c < 3; c++)
+        separated[i * 4 + c] =
+            max ? (data[i * 3 + c] * 255 + max / 2) / max : 255;
+      separated[i * 4 + 3] = max;
+    }
+    data.swap(separated);
+  }
+  QuantTables tables{};
+  const QuantTables *tablesPtr = nullptr;
+  char message[JMSG_LENGTH_MAX] = "";
+  if (original) { // Reuse original quantization tables, as GIMP's "original
+                  // quality" option does.
+    auto n = env->GetArrayLength(original);
+    std::vector<unsigned char> encoded(n);
+    env->GetByteArrayRegion(original, 0, n,
+                            reinterpret_cast<jbyte *>(encoded.data()));
+    if (!readQuantTables(encoded.data(), encoded.size(), tables, message)) {
+      fail(env, message);
+      return nullptr;
+    }
+    tablesPtr = &tables;
+  }
+  JpegBuffer out{};
+  if (!encodeJpegBuffer(data.data(), w, h, quality, smoothing, progressive,
+                        arithmetic, optimize, restart, sampling, dct,
+                        tablesPtr, cmyk, resolution, out, message)) {
+    free(out.data);
+    fail(env, message);
+    return nullptr;
+  }
+  auto result = bytes(env, out.data, out.size);
+  free(out.data);
   return result;
 }
 static void pngWrite(png_structp png, png_bytep data, png_size_t n) {
   auto out = static_cast<std::vector<unsigned char> *>(png_get_io_ptr(png));
   out->insert(out->end(), data, data + n);
 }
+static bool writePng(std::vector<unsigned char> &out,
+                     std::vector<png_bytep> &rows, int w, int h, int depth,
+                     int type, int compression, bool interlace) {
+  auto png =
+      png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
+  if (!png)
+    return false;
+  auto info = png_create_info_struct(png);
+  if (!info) {
+    png_destroy_write_struct(&png, nullptr);
+    return false;
+  }
+  if (setjmp(png_jmpbuf(png))) {
+    png_destroy_write_struct(&png, &info);
+    return false;
+  }
+  png_set_write_fn(png, &out, pngWrite, nullptr);
+  png_set_IHDR(png, info, w, h, depth, type,
+               interlace ? PNG_INTERLACE_ADAM7 : PNG_INTERLACE_NONE,
+               PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
+  png_set_compression_level(png, compression);
+  png_write_info(png, info);
+  png_write_image(png, rows.data());
+  png_write_end(png, info);
+  png_destroy_write_struct(&png, &info);
+  return true;
+}
 extern "C" JNIEXPORT jbyteArray JNICALL
 Java_io_github_nielstron_brushkin_codec_NativeExport_png(
     JNIEnv *env, jobject, jintArray pixels, jint w, jint h, jint format,
     jint compression, jboolean interlace) {
   auto src = rgba(env, pixels, w, h);
+  if (src.empty())
+    return nullptr;
   bool gray = format >= 5, alpha = format == 0 || format == 2 || format == 4 ||
                                    format == 6 || format == 8;
   int depth =
       (format == 3 || format == 4 || format == 7 || format == 8) ? 16 : 8;
   int channels = (gray ? 1 : 3) + (alpha ? 1 : 0);
-  std::vector<unsigned char> converted(w * h * channels * (depth / 8));
+  const size_t count = static_cast<size_t>(w) * h;
+  const size_t rowBytes = static_cast<size_t>(w) * channels * (depth / 8);
+  std::vector<unsigned char> converted(count * channels * (depth / 8));
   size_t index = 0;
-  for (int i = 0; i < w * h; i++) {
+  for (size_t i = 0; i < count; i++) {
     auto p = &src[i * 4];
     unsigned char g = (p[0] * 299 + p[1] * 587 + p[2] * 114 + 500) / 1000;
     for (int c = 0; c < channels; c++) {
@@ -164,29 +252,16 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_png(
         converted[index++] = value;
     }
   }
+  std::vector<png_bytep> rows(h);
+  for (int y = 0; y < h; y++)
+    rows[y] = converted.data() + static_cast<size_t>(y) * rowBytes;
   std::vector<unsigned char> out;
-  auto png =
-      png_create_write_struct(PNG_LIBPNG_VER_STRING, nullptr, nullptr, nullptr);
-  auto info = png_create_info_struct(png);
-  if (setjmp(png_jmpbuf(png))) {
-    png_destroy_write_struct(&png, &info);
+  int type = gray ? (alpha ? PNG_COLOR_TYPE_GRAY_ALPHA : PNG_COLOR_TYPE_GRAY)
+                  : (alpha ? PNG_COLOR_TYPE_RGBA : PNG_COLOR_TYPE_RGB);
+  if (!writePng(out, rows, w, h, depth, type, compression, interlace)) {
     fail(env, "PNG encoding failed");
     return nullptr;
   }
-  png_set_write_fn(png, &out, pngWrite, nullptr);
-  int type = gray ? (alpha ? PNG_COLOR_TYPE_GRAY_ALPHA : PNG_COLOR_TYPE_GRAY)
-                  : (alpha ? PNG_COLOR_TYPE_RGBA : PNG_COLOR_TYPE_RGB);
-  png_set_IHDR(png, info, w, h, depth, type,
-               interlace ? PNG_INTERLACE_ADAM7 : PNG_INTERLACE_NONE,
-               PNG_COMPRESSION_TYPE_DEFAULT, PNG_FILTER_TYPE_DEFAULT);
-  png_set_compression_level(png, compression);
-  png_write_info(png, info);
-  std::vector<png_bytep> rows(h);
-  for (int y = 0; y < h; y++)
-    rows[y] = converted.data() + y * w * channels * (depth / 8);
-  png_write_image(png, rows.data());
-  png_write_end(png, info);
-  png_destroy_write_struct(&png, &info);
   return bytes(env, out.data(), out.size());
 }
 extern "C" JNIEXPORT jbyteArray JNICALL
@@ -194,6 +269,8 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_webp(
     JNIEnv *env, jobject, jintArray pixels, jint w, jint h, jboolean lossless,
     jint quality, jint alphaQuality, jint preset, jboolean sharp) {
   auto data = rgba(env, pixels, w, h);
+  if (data.empty())
+    return nullptr;
   WebPConfig config;
   WebPConfigPreset(&config, static_cast<WebPPreset>(preset), quality);
   config.lossless = lossless;
@@ -281,6 +358,8 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_animationAdd(
     jint timestamp, jboolean lossless, jint quality, jint alphaQuality,
     jint preset, jboolean sharp) {
   auto data = rgba(env, pixels, w, h);
+  if (data.empty())
+    return;
   WebPConfig config;
   WebPConfigPreset(&config, static_cast<WebPPreset>(preset), quality);
   config.lossless = lossless;
@@ -354,6 +433,11 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_gifStart(
     EGifPutExtensionTrailer(output->gif);
   }
   const char *text = env->GetStringUTFChars(comment, nullptr);
+  if (!text) {
+    EGifCloseFile(output->gif, &error);
+    delete output;
+    return 0;
+  }
   if (text[0])
     EGifPutComment(output->gif, text);
   env->ReleaseStringUTFChars(comment, text);
@@ -365,6 +449,8 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_gifAdd(
     jint delay, jint disposal, jboolean interlace) {
   auto output = reinterpret_cast<GifOutput *>(handle);
   auto data = rgba(env, pixels, w, h);
+  if (data.empty())
+    return;
   std::vector<GifByteType> r(w * h), g(w * h), b(w * h), indices(w * h);
   bool transparent = false;
   for (int i = 0; i < w * h; i++) {

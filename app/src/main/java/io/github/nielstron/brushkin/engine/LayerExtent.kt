@@ -33,7 +33,7 @@ object LayerExtent {
     fun draw(c: Canvas, l: Layer, paint: Paint? = null) {
         c.save()
         c.clipRect(0, 0, l.pixels.width, l.pixels.height)
-        Compositor.drawTiles(c, l.pixels, null, null)
+        Compositor.drawTiles(c, l.pixels, null, paint)
         c.restore()
         for ((k, t) in l.outside) c.drawBitmap(t, cx(k) * TILE.toFloat(), cy(k) * TILE.toFloat(), paint)
     }

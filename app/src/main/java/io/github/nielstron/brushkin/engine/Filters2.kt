@@ -36,14 +36,28 @@ class DropShadowFilter(private val dx: Float, private val dy: Float, private val
     override fun scaled(k: Float) = DropShadowFilter(dx * k, dy * k, blur * k, opacity, color)
     override fun apply(src: IntArray, w: Int, h: Int): IntArray {
         val ox = dx.roundToInt(); val oy = dy.roundToInt()
-        val shadow = IntArray(src.size)
-        val cr = r(color); val cg = g(color); val cb = b(color)
-        for (y in 0 until h) for (x in 0 until w) {
-            val sx = x - ox; val sy = y - oy
-            if (sx in 0 until w && sy in 0 until h) shadow[y * w + x] = argb((a(src[sy * w + sx]) * opacity).roundToInt(), cr, cg, cb)
+        val alpha = IntArray(src.size)
+        val rgb = color and 0xFFFFFF
+        parallelRows(h) { y0, y1 ->
+            for (y in y0 until y1) {
+                val sy = y - oy
+                if (sy !in 0 until h) continue
+                val dstRow = y * w; val srcRow = sy * w
+                for (x in 0 until w) {
+                    val sx = x - ox
+                    if (sx in 0 until w) alpha[dstRow + x] = (a(src[srcRow + sx]) * opacity).roundToInt()
+                }
+            }
         }
-        val blurred = blurArgb(shadow, w, h, blur.roundToInt())
-        return IntArray(src.size) { i -> over(src[i], blurred[i]) }
+        val blurred = blurAlpha(alpha, w, h, blur.roundToInt())
+        return IntArray(src.size).also { out ->
+            parallelRows(h) { y0, y1 ->
+                for (i in y0 * w until y1 * w) {
+                    val ba = blurred[i]
+                    out[i] = if (ba == 0) src[i] else over(src[i], (ba shl 24) or rgb)
+                }
+            }
+        }
     }
 }
 
@@ -99,15 +113,17 @@ class ExposureFilter(stops: Float, black: Float) : Filter by GeglFilter("Exposur
 /** Paint the image in one hue, keeping its lightness (GIMP Colorize). */
 class ColorizeFilter(private val hue: Float, private val saturation: Float, private val lightness: Float) : Filter {
     override val name = "Colorize"
+    private val lut = IntArray(256) { i ->
+        var l = i / 255f
+        l = if (lightness > 0) l + (1 - l) * lightness else l * (1 + lightness)
+        androidx.core.graphics.ColorUtils.HSLToColor(floatArrayOf(hue, saturation, l)) and 0xFFFFFF
+    }
+    override fun incremental(width: Int, height: Int): IncrementalFilter = PointIncremental(this)
     override fun apply(src: IntArray, w: Int, h: Int) = IntArray(src.size).also { o ->
         parallelRows(h) { y0, y1 ->
-            val hsl = FloatArray(3)
             for (i in y0 * w until y1 * w) {
                 val c = src[i]
-                var l = luma(c) / 255f
-                l = if (lightness > 0) l + (1 - l) * lightness else l * (1 + lightness)
-                hsl[0] = hue; hsl[1] = saturation; hsl[2] = l
-                o[i] = (androidx.core.graphics.ColorUtils.HSLToColor(hsl) and 0xFFFFFF) or (c and 0xFF000000.toInt())
+                o[i] = lut[luma(c)] or (c and 0xFF000000.toInt())
             }
         }
     }
@@ -116,6 +132,7 @@ class ColorizeFilter(private val hue: Float, private val saturation: Float, priv
 /** Each output channel as a weighted sum of the input channels. */
 class ChannelMixerFilter(private val m: FloatArray, private val preserveLuminosity: Boolean) : Filter {
     override val name = "Channel Mixer"
+    override fun incremental(width: Int, height: Int): IncrementalFilter = PointIncremental(this)
     override fun apply(src: IntArray, w: Int, h: Int) = IntArray(src.size).also { o ->
         parallelRows(h) { y0, y1 ->
             for (i in y0 * w until y1 * w) {

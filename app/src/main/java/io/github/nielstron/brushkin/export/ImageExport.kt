@@ -151,14 +151,15 @@ data class ImageExportOptions(
     }
 
     fun encode(source: Bitmap, metadata: ExportMetadata = ExportMetadata()): ByteArray {
+        if (format == ImageFormat.GIF) return encodeStaticGif(source, this)
         val w = source.width; val h = source.height
         val pixels = IntArray(w*h)
         source.getPixels(pixels, 0, w, 0, 0, w, h)
         return when (format) {
             ImageFormat.PNG -> NativeExport.png(pixels, w, h, pngFormat.ordinal, compression, interlace)
             ImageFormat.JPEG -> NativeExport.jpeg(pixels, w, h, quality, smoothing, progressive, arithmetic, optimize, restartRows, subsampling.ordinal, dct.ordinal, metadata.jpegHeader.takeIf { useOriginalQuality }, cmyk, resolution)
-            ImageFormat.GIF -> encodeStaticGif(source, this)
             ImageFormat.WEBP -> NativeExport.webp(pixels, w, h, lossless, webpQuality, alphaQuality, webpSource.ordinal, sharpYuv)
+            ImageFormat.GIF -> error("unreachable")
         }
     }
 }

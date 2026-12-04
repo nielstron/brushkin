@@ -166,8 +166,8 @@ data class Stack(
          * Pass-through groups don't composite in isolation: their (visible) children take their
          * place in the parent, with the group's opacity applied to each.
          */
-        fun expandPassThrough(list: List<Layer>): List<Layer> = if (list.none { it.mode == LayerMode.PASS_THROUGH && it.isGroup }) list else list.flatMap { l ->
-            if (l.isGroup && l.mode == LayerMode.PASS_THROUGH) {
+        fun expandPassThrough(list: List<Layer>): List<Layer> = if (list.none { it.mode == LayerMode.PASS_THROUGH && it.isGroup && !it.masked }) list else list.flatMap { l ->
+            if (l.isGroup && l.mode == LayerMode.PASS_THROUGH && !l.masked) {
                 if (!l.visible) emptyList() else expandPassThrough(l.children!!).map { it.copy(opacity = it.opacity * l.opacity) }
             } else listOf(l)
         }

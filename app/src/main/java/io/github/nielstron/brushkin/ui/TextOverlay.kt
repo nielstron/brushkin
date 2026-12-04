@@ -209,7 +209,7 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: Int) {
                             val now = Math.toDegrees(atan2(vv[3], vv[0]).toDouble()).toFloat()
                             val inv = android.graphics.Matrix(); view.viewMatrix.invert(inv)
                             val cd = floatArrayOf(c.x, c.y); inv.mapPoints(cd)
-                            vm.updateTextEdit(latest.withMatrix(latest.matrix().apply { postRotate(target - now, cd[0], cd[1]) }))
+                            vm.updateTextEdit(latest.withMatrix(latest.matrix().apply { postRotate((target - now) * yDirection, cd[0], cd[1]) }))
                         }
                     },
                 contentAlignment = Alignment.Center,
@@ -227,7 +227,7 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: Int) {
                     val pts = floatArrayOf(centroid.x - pan.x, centroid.y - pan.y, centroid.x, centroid.y)
                     inv.mapPoints(pts)
                     val tm = latest.matrix().apply { postTranslate(pts[2] - pts[0], pts[3] - pts[1]) }
-                    if (rotation != 0f) tm.postRotate(rotation, pts[2], pts[3])
+                    if (rotation != 0f) tm.postRotate(rotation * yDirection, pts[2], pts[3])
                     var s = latest
                     if (zoom != 1f) {
                         // Scale the text (and a fixed box) around the fingers.

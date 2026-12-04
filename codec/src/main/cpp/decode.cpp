@@ -26,9 +26,12 @@ static jintArray integers(JNIEnv *env, const std::vector<jint> &data) {
 }
 static jobjectArray frames(JNIEnv *env, int count, int w, int h, int loop) {
   auto out = env->NewObjectArray(count + 1, env->FindClass("[I"), nullptr);
+  if (!out)
+    return nullptr;
   auto info = integers(env, {w, h, loop});
-  if (out)
-    env->SetObjectArrayElement(out, 0, info);
+  if (!info)
+    return nullptr;
+  env->SetObjectArrayElement(out, 0, info);
   env->DeleteLocalRef(info);
   return out;
 }
@@ -71,6 +74,7 @@ Java_io_github_nielstron_brushkin_codec_NativeDecode_webp(JNIEnv *env, jobject,
     return nullptr;
   }
   int previous = 0;
+  std::vector<jint> frame(static_cast<size_t>(w) * h + 1);
   for (int i = 1; i <= count; i++) {
     uint8_t *rgba = nullptr;
     int timestamp = 0;
@@ -79,7 +83,6 @@ Java_io_github_nielstron_brushkin_codec_NativeDecode_webp(JNIEnv *env, jobject,
       failure(env, "Incomplete WebP animation");
       return nullptr;
     }
-    std::vector<jint> frame(w * h + 1);
     frame[0] = timestamp - previous;
     previous = timestamp;
     for (int p = 0; p < w * h; p++)
@@ -241,29 +244,44 @@ static jobjectArray decodeGif(JNIEnv *env, jbyteArray encoded, bool stillOnly) {
       failure(env, "GIF has no color table");
       return nullptr;
     }
-    for (int y = 0; y < rect.Height; y++)
+    auto copyRow = [&](int srcY, int dstY) -> bool {
       for (int x = 0; x < rect.Width; x++) {
-        int color = image->RasterBits[y * rect.Width + x];
+        int color = image->RasterBits[srcY * rect.Width + x];
         if (color == control.TransparentColor)
           continue;
         if (color >= map->ColorCount) {
           DGifCloseFile(gif, &error);
           failure(env, "Invalid GIF color index");
-          return nullptr;
+          return false;
         }
         auto rgb = map->Colors[color];
-        canvas[(y + rect.Top) * w + x + rect.Left] =
+        canvas[(dstY + rect.Top) * w + x + rect.Left] =
             0xff000000u | (rgb.Red << 16) | (rgb.Green << 8) | rgb.Blue;
       }
-    std::vector<jint> frame;
-    frame.reserve(w * h + 1);
-    frame.push_back(control.DelayTime * 10);
-    frame.insert(frame.end(), canvas.begin(), canvas.end());
-    auto pixels = integers(env, frame);
+      return true;
+    };
+    if (rect.Interlace) {
+      static constexpr int offsets[4] = {0, 4, 2, 1};
+      static constexpr int steps[4] = {8, 8, 4, 2};
+      int srcY = 0;
+      for (int pass = 0; pass < 4; pass++)
+        for (int dstY = offsets[pass]; dstY < rect.Height; dstY += steps[pass])
+          if (!copyRow(srcY++, dstY))
+            return nullptr;
+    } else {
+      for (int y = 0; y < rect.Height; y++)
+        if (!copyRow(y, y))
+          return nullptr;
+    }
+    auto pixels = env->NewIntArray(static_cast<jsize>(canvas.size() + 1));
     if (!pixels) {
       DGifCloseFile(gif, &error);
       return nullptr;
     }
+    const jint delay = control.DelayTime * 10;
+    env->SetIntArrayRegion(pixels, 0, 1, &delay);
+    env->SetIntArrayRegion(pixels, 1, static_cast<jsize>(canvas.size()),
+                           canvas.data());
     env->SetObjectArrayElement(out, i + 1, pixels);
     env->DeleteLocalRef(pixels);
     previous = control;
@@ -341,14 +359,19 @@ Java_io_github_nielstron_brushkin_codec_NativeDecode_jpeg(JNIEnv *env, jobject,
   // partial decodes, including a failure in jpeg_finish_decompress().
   auto common = reinterpret_cast<j_common_ptr>(&c);
   const int samples = w * c.output_components;
+  const int batchRows = std::min(h, 32);
   auto row = static_cast<JSAMPROW>(c.mem->alloc_large(common, JPOOL_IMAGE, samples));
-  auto argb = static_cast<jint *>(c.mem->alloc_large(common, JPOOL_IMAGE, w * sizeof(jint)));
+  auto argb = static_cast<jint *>(c.mem->alloc_large(
+      common, JPOOL_IMAGE, static_cast<size_t>(batchRows) * w * sizeof(jint)));
   J12SAMPROW wide = nullptr;
   if (c.data_precision > 8 && c.data_precision <= 12)
     wide = static_cast<J12SAMPROW>(c.mem->alloc_large(common, JPOOL_IMAGE, samples * sizeof(J12SAMPLE)));
 
+  int batchStart = 0, batchCount = 0;
   while (c.output_scanline < c.output_height) {
     int y = c.output_scanline;
+    if (batchCount == 0)
+      batchStart = y;
     if (wide) {
       jpeg12_read_scanlines(&c, &wide, 1);
       const int peak = (1 << c.data_precision) - 1;
@@ -357,6 +380,7 @@ Java_io_github_nielstron_brushkin_codec_NativeDecode_jpeg(JNIEnv *env, jobject,
     } else {
       jpeg_read_scanlines(&c, &row, 1);
     }
+    jint *dst = argb + static_cast<size_t>(batchCount) * w;
     for (int x = 0; x < w; x++) {
       int r, g, b;
       if (cmyk) {
@@ -375,9 +399,13 @@ Java_io_github_nielstron_brushkin_codec_NativeDecode_jpeg(JNIEnv *env, jobject,
         g = row[x * 3 + 1];
         b = row[x * 3 + 2];
       }
-      argb[x] = 0xff000000u | (r << 16) | (g << 8) | b;
+      dst[x] = 0xff000000u | (r << 16) | (g << 8) | b;
     }
-    env->SetIntArrayRegion(pixels, 2 + y * w, w, argb);
+    batchCount++;
+    if (batchCount == batchRows || c.output_scanline == c.output_height) {
+      env->SetIntArrayRegion(pixels, 2 + batchStart * w, batchCount * w, argb);
+      batchCount = 0;
+    }
   }
   jpeg_finish_decompress(&c);
   jpeg_destroy_decompress(&c);

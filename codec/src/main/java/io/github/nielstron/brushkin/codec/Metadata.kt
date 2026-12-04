@@ -24,12 +24,19 @@ data class ImageMetadata(val exif: ByteArray? = null, val xmp: ByteArray? = null
             var legacyPngExif: ByteArray? = null
             if(data.size>=2 && data[0]==0xff.toByte() && data[1]==0xd8.toByte()) {
                 var p=2
-                while(p+4<=data.size) {
-                    require(data[p]==0xff.toByte());val marker=data[p+1].toInt() and 255
-                    if(marker==0xd9)break
-                    val n=((data[p+2].toInt() and 255) shl 8)+(data[p+3].toInt() and 255)
-                    if(marker==0xda) {jpeg=data.copyOfRange(0,p+2+n);break}
-                    val b=data.copyOfRange(p+4,p+2+n)
+                while(p+2<=data.size) {
+                    require(data[p]==0xff.toByte())
+                    while(p<data.size && data[p]==0xff.toByte()) p++
+                    if(p>=data.size) break
+                    val marker=data[p].toInt() and 255
+                    p++
+                    if(marker==0xd9) break
+                    if(marker==0x01 || marker in 0xd0..0xd8) continue
+                    require(p+2<=data.size)
+                    val n=((data[p].toInt() and 255) shl 8)+(data[p+1].toInt() and 255)
+                    require(n>=2 && p+n<=data.size)
+                    if(marker==0xda) {jpeg=data.copyOfRange(0,p+n);break}
+                    val b=data.copyOfRange(p+2,p+n)
                     if(marker==0xe0 && b.startsWithBytes("JFIF\u0000".toByteArray()) && b.size>=12) {
                         val density=((b[8].toInt() and 255) shl 8)+(b[9].toInt() and 255)
                         if(density>0)resolution=when(b[7].toInt()){1->density;2->(density*2.54).toInt();else->resolution}
@@ -38,7 +45,7 @@ data class ImageMetadata(val exif: ByteArray? = null, val xmp: ByteArray? = null
                     if(marker==0xe1 && b.startsWithBytes(XMP_HEADER))xmp=b.copyOfRange(XMP_HEADER.size,b.size)
                     if(marker==0xed)iptc=b
                     if(marker==0xfe)comment=b.toString(Charsets.UTF_8)
-                    p+=2+n
+                    p+=n
                 }
             } else if(data.size>=8 && data[0]==137.toByte() && data.copyOfRange(1,4).toString(Charsets.US_ASCII)=="PNG") {
                 isPng = true
@@ -46,8 +53,10 @@ data class ImageMetadata(val exif: ByteArray? = null, val xmp: ByteArray? = null
                     "eXIf" -> exif=b
                     "pHYs" -> if(b.size==9 && b[8]==1.toByte())resolution=(ByteBuffer.wrap(b,0,4).int*0.0254).toInt().coerceAtLeast(1)
                     "tEXt" -> {
-                        val key=b.takeWhile{it!=0.toByte()}.toByteArray().toString(Charsets.UTF_8)
-                        val text=b.copyOfRange(key.toByteArray().size+1,b.size).toString(Charsets.UTF_8)
+                        val end = b.indexOf(0)
+                        if (end < 0) continue
+                        val key=String(b,0,end,Charsets.ISO_8859_1)
+                        val text=b.copyOfRange(end+1,b.size).toString(Charsets.UTF_8)
                         if(key=="Raw profile type exif") legacyPngExif = readPngRawExif(text)
                         if(key=="Comment")comment=text
                         if(key=="Raw profile type iptc") {val hex=text.trim().lines().drop(2).joinToString("").filterNot{it.isWhitespace()};iptc=hex.chunked(2).map{it.toInt(16).toByte()}.toByteArray()}
@@ -61,14 +70,19 @@ data class ImageMetadata(val exif: ByteArray? = null, val xmp: ByteArray? = null
                         }
                     }
                     "iTXt" -> {
-                        val name=b.takeWhile{it!=0.toByte()}.toByteArray().toString(Charsets.UTF_8)
-                        val start=name.toByteArray().size+1
-                        if(name=="XML:com.adobe.xmp") {
+                        val end = b.indexOf(0)
+                        if (end < 0 || end + 3 > b.size) continue
+                        val name=String(b,0,end,Charsets.ISO_8859_1)
+                        val start=end+1
+                        if(name=="XML:com.adobe.xmp" || name=="Comment") {
                             val compressed=b[start].toInt()==1;var pos=start+2
-                            repeat(2){while(b[pos]!=0.toByte())pos++;pos++}
-                            val payload=b.copyOfRange(pos,b.size);xmp=if(compressed)payload.inputStream().let{InflaterInputStream(it).readBytes()}else payload
+                            repeat(2){while(pos<b.size && b[pos]!=0.toByte())pos++;pos++}
+                            if(pos<=b.size) {
+                                val payload=b.copyOfRange(pos,b.size)
+                                val decoded=if(compressed) InflaterInputStream(payload.inputStream()).use{it.readBytes()} else payload
+                                if(name=="XML:com.adobe.xmp") xmp=decoded else comment=decoded.toString(Charsets.UTF_8)
+                            }
                         }
-                        if(name=="Comment") {var pos=start+2;repeat(2){while(b[pos]!=0.toByte())pos++;pos++};comment=b.copyOfRange(pos,b.size).toString(Charsets.UTF_8)}
                     }
                 }
             } else if(data.size>=12 && data.copyOfRange(0,4).toString(Charsets.US_ASCII)=="RIFF") {

@@ -304,17 +304,8 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
         else if (exclusionFor != -1f) { exclusionFor = -1f; systemGestureExclusionRects = emptyList() }
     }
 
-    private var exclusionFor = -1f
-
     private fun drawRulers(canvas: Canvas) {
         val top = rulerTop; val rs = rulerSize
-        // The left ruler sits in the back-gesture zone: claim part of it (Android grants up to
-        // 200dp per edge) so guides can be pulled out there.
-        if (exclusionFor != top + height) {
-            exclusionFor = top + height
-            val h = 200 * density; val cy = (top + height) / 2f
-            systemGestureExclusionRects = listOf(android.graphics.Rect(0, (cy - h / 2).toInt(), (rs * 2).toInt(), (cy + h / 2).toInt()))
-        }
         canvas.drawRect(0f, top, width.toFloat(), top + rs, rulerBg)
         canvas.drawRect(0f, top, rs, height.toFloat(), rulerBg)
         // Tick spacing: the 1-2-5 step that is at least ~56 px on screen.
@@ -574,7 +565,6 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
             canvas.drawPath(vr, accent)
         }
         if (!vm.navigating) engine.floating?.let { drawFloatingHandles(canvas, it) }
-        if (engine.floating != null || !vm.tool.directTransform) updateGestureExclusion()
         // Move/Rotate while idle: the outline of what moves, and the rotation handle.
         if (vm.tool.directTransform && engine.floating == null) moveQuad()?.let { pts ->
             val path = Path().apply { moveTo(pts[0], pts[1]); lineTo(pts[2], pts[3]); lineTo(pts[4], pts[5]); lineTo(pts[6], pts[7]); close() }
@@ -658,6 +648,10 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
             else -> null
         }
         val rects = ArrayList<Rect>()
+        if (vm.showRulers) {
+            val h = 200 * density; val cy = (rulerTop + height) / 2f
+            rects.add(Rect(0, (cy - h / 2).toInt(), (rulerSize * 2).toInt(), (cy + h / 2).toInt()))
+        }
         if (pts != null) {
             val r = (24 * density).toInt(); val edge = 48 * density
             val handles = (0 until 4).map { PointF(pts[it * 2], pts[it * 2 + 1]) } + rotateHandle(pts)
@@ -761,14 +755,18 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
 
     private data class Gesture(val cx: Float, val cy: Float, val dist: Float, val angle: Float)
 
-    private fun gesture(e: MotionEvent): Gesture {
-        val n = min(e.pointerCount, 2)
-        var cx = 0f; var cy = 0f
-        for (i in 0 until n) { cx += e.getX(i); cy += e.getY(i) }
-        cx /= n; cy /= n
-        if (n < 2) return Gesture(cx, cy, 1f, 0f)
-        val dx = e.getX(1) - e.getX(0); val dy = e.getY(1) - e.getY(0)
-        return Gesture(cx, cy, max(1f, hypot(dx, dy)), Math.toDegrees(atan2(dy, dx).toDouble()).toFloat())
+    private fun gesture(e: MotionEvent, skipIndex: Int = -1): Gesture {
+        var i0 = -1; var i1 = -1
+        for (i in 0 until e.pointerCount) {
+            if (i == skipIndex) continue
+            if (i0 < 0) i0 = i else { i1 = i; break }
+        }
+        if (i0 < 0) return Gesture(0f, 0f, 1f, 0f)
+        if (i1 < 0) return Gesture(e.getX(i0), e.getY(i0), 1f, 0f)
+        val x0 = e.getX(i0); val y0 = e.getY(i0)
+        val x1 = e.getX(i1); val y1 = e.getY(i1)
+        val dx = x1 - x0; val dy = y1 - y0
+        return Gesture((x0 + x1) / 2f, (y0 + y1) / 2f, max(1f, hypot(dx, dy)), Math.toDegrees(atan2(dy, dx).toDouble()).toFloat())
     }
 
     override fun onHoverEvent(e: MotionEvent): Boolean {
@@ -819,6 +817,8 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 if (mode == Mode.STROKE) {
                     if (e.eventTime - downTime < 250 || strokePoints < 8) engine.strokeCancel() else engine.strokeEnd()
                 }
+                if (direct) { engine.cancelFloating(); direct = false; moving = false; rotating = false }
+                if (mode == Mode.GUIDE) guideDrag = null
                 preview = null; lasso = null; cursor = null
                 if (e.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS || mode != Mode.STROKE) {
                     mode = Mode.VIEW
@@ -863,6 +863,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 } else if (mode == Mode.VIEW && e.pointerCount - 1 >= 2) {
                     // Re-anchor on remaining fingers.
                     gStartMatrix.set(viewMatrix)
+                    gStart = gesture(e, skipIndex = e.actionIndex)
                 }
             }
             MotionEvent.ACTION_UP -> {
@@ -877,6 +878,8 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
             }
             MotionEvent.ACTION_CANCEL -> {
                 if (mode == Mode.STROKE) engine.strokeCancel()
+                if (direct) { engine.cancelFloating(); direct = false; moving = false; rotating = false }
+                if (mode == Mode.GUIDE) guideDrag = null
                 mode = Mode.NONE; preview = null; lasso = null; cursor = null
                 invalidate()
             }

@@ -102,16 +102,14 @@ internal class PointIncremental(private val filter: Filter) : IncrementalFilter 
             val pixels = IntArray(w * h) { source.fill }
             tile?.getPixels(pixels, 0, w, 0, 0, w, h)
             val filtered = filter.apply(pixels, w, h)
-            val out = TiledBitmap.newTile()
-            if (source.fill != 0) out.eraseColor(source.fill)
-            out.setPixels(filtered, 0, w, 0, 0, w, h)
-            val check = IntArray(TILE * TILE)
-            out.getPixels(check, 0, TILE, 0, 0, TILE, TILE)
-            val empty = TiledBitmap.isFill(check, source.fill)
-            if (empty) out.recycle()
+            val empty = TiledBitmap.isFill(filtered, source.fill)
+            val out = if (empty) null else TiledBitmap.newTile().also {
+                if (source.fill != 0) it.eraseColor(source.fill)
+                it.setPixels(filtered, 0, w, 0, 0, w, h)
+            }
             val r = result ?: (previous?.copy()?.also { c -> for (k in c.tiles.indices) c.versions.set(k, previous.versions.get(k)) }
                 ?: TiledBitmap(source.width, source.height, source.fill)).also { result = it }
-            r.tiles[i] = if (empty) null else out
+            r.tiles[i] = out
             r.touched(i)
             identities[i] = tile; versions[i] = version
         }

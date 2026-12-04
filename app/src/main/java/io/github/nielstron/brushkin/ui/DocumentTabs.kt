@@ -102,6 +102,7 @@ class DocumentTabs(
     private val writeLock = Mutex()
     /** Whether the engine holds the active tab yet, rather than the blank startup document. */
     private var resident = false
+    val isResident: Boolean get() = resident
     private var clock = 0L
     private var nextId = 1L
 

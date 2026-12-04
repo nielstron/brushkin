@@ -80,12 +80,12 @@ bool isDng(const std::vector<unsigned char> &d) {
   };
   if (u16(2) != 42)
     return false;
-  size_t ifd = u32(4);
+  uint64_t ifd = u32(4);
   if (ifd + 2 > d.size())
     return false;
-  uint32_t n = u16(ifd);
-  for (uint32_t i = 0; i < n && ifd + 2 + (i + 1) * 12 <= d.size(); i++)
-    if (u16(ifd + 2 + i * 12) == 50706)
+  uint32_t n = u16(static_cast<size_t>(ifd));
+  for (uint32_t i = 0; i < n && ifd + 2 + static_cast<uint64_t>(i + 1) * 12 <= d.size(); i++)
+    if (u16(static_cast<size_t>(ifd + 2 + static_cast<uint64_t>(i) * 12)) == 50706)
       return true;
   return false;
 }
@@ -209,7 +209,13 @@ Java_io_github_nielstron_brushkin_codec_NativeDecode_tiff(JNIEnv *env, jobject, 
          static_cast<int64_t>(w / factor) * (h / factor) > maxPixels)
     factor++;
   uint32_t ow = std::max(1u, w / factor), oh = std::max(1u, h / factor);
-  std::vector<jint> out(static_cast<size_t>(ow) * oh + 2);
+  std::vector<jint> out;
+  try {
+    out.resize(static_cast<size_t>(ow) * oh + 2);
+  } catch (const std::bad_alloc &) {
+    failure(env, "The TIFF image is too large to open");
+    return nullptr;
+  }
   out[0] = static_cast<jint>(transpose ? oh : ow);
   out[1] = static_cast<jint>(transpose ? ow : oh);
   for (uint32_t y = 0; y < oh; y++)

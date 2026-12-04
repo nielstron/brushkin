@@ -126,13 +126,17 @@ open class LutFilter(override val name: String, private val v: IntArray, private
         }
 
         fun invert() = IntArray(256) { 255 - it }.let { LutFilter("Invert", it, ID, ID, ID) }
-        fun posterize(levels: Int) = IntArray(256) { ((it / 255f * (levels - 1)).roundToInt() * 255f / (levels - 1)).roundToInt() }
-            .let { LutFilter("Posterize", it, ID, ID, ID) }
+        fun posterize(levels: Int): LutFilter {
+            val n = levels.coerceIn(2, 256) - 1
+            return IntArray(256) { ((it / 255f * n).roundToInt() * 255f / n).roundToInt().coerceIn(0, 255) }
+                .let { LutFilter("Posterize", it, ID, ID, ID) }
+        }
     }
 }
 
 class ThresholdFilter(private val low: Int, private val high: Int) : Filter {
     override val name = "Threshold"
+    override fun incremental(width: Int, height: Int): IncrementalFilter = PointIncremental(this)
     override fun apply(src: IntArray, w: Int, h: Int) = IntArray(src.size).also { out ->
         parallelRows(h) { y0, y1 ->
             for (i in y0 * w until y1 * w) {
@@ -146,6 +150,7 @@ class ThresholdFilter(private val low: Int, private val high: Int) : Filter {
 
 class DesaturateFilter : Filter {
     override val name = "Desaturate"
+    override fun incremental(width: Int, height: Int): IncrementalFilter = PointIncremental(this)
     override fun apply(src: IntArray, w: Int, h: Int) = IntArray(src.size).also { out ->
         parallelRows(h) { y0, y1 ->
             for (i in y0 * w until y1 * w) {
@@ -158,6 +163,7 @@ class DesaturateFilter : Filter {
 
 class HueSaturationFilter(private val hue: Float, private val saturation: Float, private val lightness: Float) : Filter {
     override val name = "Hue-Saturation"
+    override fun incremental(width: Int, height: Int): IncrementalFilter = PointIncremental(this)
     override fun apply(src: IntArray, w: Int, h: Int) = IntArray(src.size).also { out ->
         parallelRows(h) { y0, y1 ->
             val hsl = FloatArray(3)
@@ -176,12 +182,15 @@ class HueSaturationFilter(private val hue: Float, private val saturation: Float,
 
 class ColorBalanceFilter(private val cyanRed: Float, private val magentaGreen: Float, private val yellowBlue: Float) : Filter {
     override val name = "Color Balance"
-    override fun apply(src: IntArray, w: Int, h: Int): IntArray {
-        val r = IntArray(256) { (it + cyanRed * 100).roundToInt().coerceIn(0, 255) }
-        val g = IntArray(256) { (it + magentaGreen * 100).roundToInt().coerceIn(0, 255) }
-        val b = IntArray(256) { (it + yellowBlue * 100).roundToInt().coerceIn(0, 255) }
-        return LutFilter(name, LutFilter.ID, r, g, b).apply(src, w, h)
-    }
+    private val lut = LutFilter(
+        name,
+        LutFilter.ID,
+        IntArray(256) { (it + cyanRed * 100).roundToInt().coerceIn(0, 255) },
+        IntArray(256) { (it + magentaGreen * 100).roundToInt().coerceIn(0, 255) },
+        IntArray(256) { (it + yellowBlue * 100).roundToInt().coerceIn(0, 255) }
+    )
+    override fun incremental(width: Int, height: Int): IncrementalFilter = PointIncremental(this)
+    override fun apply(src: IntArray, w: Int, h: Int): IntArray = lut.apply(src, w, h)
 }
 
 class GaussianBlurFilter(radius: Float) : Filter by GeglFilter("Gaussian Blur", "gegl:gaussian-blur",
@@ -226,6 +235,15 @@ fun blurArgb(src: IntArray, w: Int, h: Int, radius: Int): IntArray {
             }
         }
     }
+    return out
+}
+
+fun blurAlpha(alpha: IntArray, w: Int, h: Int, radius: Int): IntArray {
+    if (radius < 1) return alpha.copyOf()
+    val r = max(1, radius / 2)
+    val out = alpha.copyOf()
+    val tmp = IntArray(w * h)
+    repeat(3) { boxHPar(out, tmp, w, h, r); boxVPar(tmp, out, w, h, r) }
     return out
 }
 
@@ -276,8 +294,14 @@ fun maskBlend(orig: IntArray, filtered: IntArray, mask: ByteArray?, w: Int, h: I
 }
 
 fun lerpArgb(a: Int, b: Int, t255: Int): Int {
-    fun ch(sh: Int) = (((a shr sh) and 0xFF) * (255 - t255) + ((b shr sh) and 0xFF) * t255) / 255
-    return (ch(24) shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+    val ia = 255 - t255
+    val aA = a ushr 24; val bA = b ushr 24
+    val wA = aA * ia; val wB = bA * t255
+    val wSum = wA + wB
+    val outA = (wSum + 127) / 255
+    if (outA == 0 || wSum == 0) return 0
+    fun ch(sh: Int) = ((((a shr sh) and 0xFF) * wA + ((b shr sh) and 0xFF) * wB + wSum / 2) / wSum).coerceIn(0, 255)
+    return (outA shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
 }
 
 /**

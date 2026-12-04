@@ -25,6 +25,7 @@ import io.github.nielstron.brushkin.engine.ResourceStore
 import io.github.nielstron.brushkin.engine.SelectMode
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -529,22 +530,29 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     private fun addScissorsSeg(a: android.graphics.PointF, b: android.graphics.PointF) {
         val idx = scissorsSegs.size
         scissorsSegs.add(null)
-        val gen = scissorsGen
+        val token = ++scissorsSegSeq
+        scissorsSegTokens.add(token)
         viewModelScope.launch {
             val seg = engine.scissorsSegment(a.x, a.y, b.x, b.y)
-            if (gen == scissorsGen && idx < scissorsSegs.size) { scissorsSegs[idx] = seg; scissorsVersion++ }
+            if (idx < scissorsSegTokens.size && scissorsSegTokens[idx] == token && idx < scissorsSegs.size) {
+                scissorsSegs[idx] = seg; scissorsVersion++
+            }
         }
     }
-    private var scissorsGen = 0
+    private var scissorsSegSeq = 0
+    private val scissorsSegTokens = ArrayList<Int>()
 
     fun scissorsUndo() {
         if (scissorsAnchors.isEmpty()) return
         scissorsAnchors.removeAt(scissorsAnchors.size - 1)
-        if (scissorsSegs.size > maxOf(0, scissorsAnchors.size - 1)) scissorsSegs.removeAt(scissorsSegs.size - 1)
+        if (scissorsSegs.size > maxOf(0, scissorsAnchors.size - 1)) {
+            scissorsSegs.removeAt(scissorsSegs.size - 1)
+            if (scissorsSegTokens.size > scissorsSegs.size) scissorsSegTokens.removeAt(scissorsSegTokens.size - 1)
+        }
         scissorsVersion++
     }
 
-    fun scissorsClear() { scissorsAnchors.clear(); scissorsSegs.clear(); scissorsGen++; scissorsVersion++ }
+    fun scissorsClear() { scissorsAnchors.clear(); scissorsSegs.clear(); scissorsSegTokens.clear(); scissorsSegSeq++; scissorsVersion++ }
 
     fun scissorsClose() {
         if (scissorsAnchors.size < 3) { messages.tryEmit("Add at least three points"); return }
@@ -636,7 +644,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
             io.github.nielstron.brushkin.engine.Effects.onSkipped = { messages.tryEmit(it) }
             viewModelScope.launch(Dispatchers.IO) { resources.load() }
             // Posted, not immediate: the clipboard property is declared further down.
-            viewModelScope.launch(Dispatchers.Main) { clipboardManager.addPrimaryClipChangedListener { refreshClipboard() } }
+            viewModelScope.launch(Dispatchers.Main) { clipboardManager.addPrimaryClipChangedListener(clipListener) }
             engine.newDocument(1600, 2400, Color.WHITE)
             // Autosave a few seconds after edits settle, so a crash or a killed process loses little.
             viewModelScope.launch {
@@ -1041,12 +1049,17 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         }
     }
 
+    fun ensureRestored() { if (!tabs.isResident) restoreAtStartup() }
+
     suspend fun autosave() { if (!startupLoading) tabs.autosave() }
     /** Swiping the app away clears this ViewModel while the save is still running, so it runs outside it. */
     private val outliving = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Default)
     private var backgroundSave: kotlinx.coroutines.Job? = null
     /** Android may end the app once it's off screen. */
-    fun saveForBackground() { if (!startupLoading) backgroundSave = outliving.launch { tabs.autosave() } }
+    fun saveForBackground() {
+        if (startupLoading || backgroundSave?.isActive == true) return
+        backgroundSave = outliving.launch { tabs.autosave() }
+    }
 
     // Favorite tools (shown in the toolbar strip and first in the tool list) and how often each tool
     // is picked (the tool list shows the most used ones per section first). Both persist.
@@ -1193,10 +1206,13 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
 
     fun swapColors() { val t = fg; fg = bg; bg = t }
 
+    private val clipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener { refreshClipboard() }
+
     override fun onCleared() {
+        runCatching { clipboardManager.removePrimaryClipChangedListener(clipListener) }
         practiceStore.clear()
         objects.close(); images.close()
         val save = backgroundSave
-        outliving.launch { save?.join(); engine.shutdown() }
+        outliving.launch { save?.join(); engine.shutdown(); outliving.cancel() }
     }
 }

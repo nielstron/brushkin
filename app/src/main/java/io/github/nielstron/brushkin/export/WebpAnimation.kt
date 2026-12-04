@@ -17,7 +17,7 @@ fun encodeWebpAnimation(stack: Stack, options: ImageExportOptions): ByteArray {
                 val pixels=IntArray(frame.width*frame.height);frame.getPixels(pixels,0,frame.width,0,0,frame.width,frame.height)
                 NativeExport.animationAdd(handle,pixels,frame.width,frame.height,timestamp,options.lossless,options.webpQuality,options.alphaQuality,options.webpSource.ordinal,options.sharpYuv)
             } finally { frame.recycle() }
-            val delay=if(options.forceFrameDelay)options.frameDelay else Regex("\\((\\d+)\\s*ms\\)",RegexOption.IGNORE_CASE).find(layer.name)?.groupValues?.get(1)?.toInt() ?: options.frameDelay
+            val delay=if(options.forceFrameDelay)options.frameDelay else Regex("\\((\\d+)\\s*ms\\)",RegexOption.IGNORE_CASE).find(layer.name)?.groupValues?.get(1)?.toIntOrNull() ?: options.frameDelay
             timestamp+=delay.coerceAtLeast(1)
         }
         return NativeExport.animationFinish(handle,timestamp)

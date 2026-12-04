@@ -117,15 +117,14 @@ fun ImageExportDialog(info: DocInfo, files: FileActions, close: () -> Unit, save
     var editMetadata by rememberSaveable { mutableStateOf(false) }
     var previewBusy by remember { mutableStateOf(false) }
     LaunchedEffect(previewEnabled, options) {
-        if (!previewEnabled) { preview?.recycle(); preview = null; return@LaunchedEffect }
+        if (!previewEnabled) { preview = null; return@LaunchedEffect }
         previewBusy = true; previewError = null
         kotlinx.coroutines.delay(200)
-        try { val result = files.exportPreview(options); preview?.recycle(); preview = result }
+        try { preview = files.exportPreview(options) }
         catch (e: CancellationException) { throw e }
         catch (e: Exception) { previewError = e.message }
         finally { previewBusy = false }
     }
-    DisposableEffect(Unit) { onDispose { preview?.recycle() } }
     var advanced by rememberSaveable { mutableStateOf(false) }
     AlertDialog(onDismissRequest = close, containerColor = Ui.panel, title = { Text("Export image") },
         text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {

@@ -317,7 +317,9 @@ class ResourceStore(private val dir: File) {
         val file = replacing?.file ?: uniqueFile(g.name, "ggr")
         File(dir, file).writeText(GimpFormats.writeGgr(g))
         val saved = GradientRes(g.name, g.segments, file)
-        gradients.value = gradients.value.map { if (it === replacing) saved else it }.let { if (replacing == null || replacing.file == null) it + saved else it }
+        gradients.value = if (replacing != null && replacing.file != null)
+            gradients.value.map { if (it === replacing) saved else it }
+        else gradients.value + saved
         return saved
     }
 

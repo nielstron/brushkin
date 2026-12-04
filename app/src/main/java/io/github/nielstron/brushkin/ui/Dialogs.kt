@@ -140,10 +140,10 @@ fun Dialogs(vm: EditorViewModel, info: DocInfo, files: FileActions) {
         d == "export-sticker" -> StickerExportDialog(info, files, close)
         d == "new" -> NewImageDialog(vm, close)
         d == "page-import" -> vm.pendingPages?.let { p ->
-            PageImportDialog(vm, p, vm.engine.stack.width, vm.engine.stack.height, close = { vm.pendingPages = null; close() }) { o -> vm.pendingPages = null; close(); files.importPages(p, o) }
+            PageImportDialog(vm, p, vm.engine.stack.width, vm.engine.stack.height, close = { vm.pendingPages = null; close(); vm.ensureRestored() }) { o -> vm.pendingPages = null; close(); files.importPages(p, o) }
         } ?: close()
         d == "pdf-password" -> vm.pendingPassword?.let { l ->
-            PasswordDialog(l, close = { vm.pendingPassword = null; close() }) { pw -> vm.pendingPassword = null; close(); files.unlockPdf(l, pw) }
+            PasswordDialog(l, close = { vm.pendingPassword = null; close(); vm.ensureRestored() }) { pw -> vm.pendingPassword = null; close(); files.unlockPdf(l, pw) }
         } ?: close()
         d == "emoji" -> EmojiDialog(vm, close)
         d.startsWith("text-edit:") -> { close(); vm.selectTool(Tool.TEXT); vm.editTextLayer(d.removePrefix("text-edit:").toLong()) }
@@ -154,8 +154,9 @@ fun Dialogs(vm: EditorViewModel, info: DocInfo, files: FileActions) {
         }
         d.startsWith("rename-layer:") -> {
             val id = d.removePrefix("rename-layer:").toLong()
-            val layer = info.layers.first { it.id == id }
-            TextPrompt("Rename layer", layer.name, onDismiss = close) { name -> close(); e.setLayer(id, "Rename Layer") { it.copy(name = name) } }
+            val layer = info.layers.firstOrNull { it.id == id }
+            if (layer == null) close()
+            else TextPrompt("Rename layer", layer.name, onDismiss = close) { name -> close(); e.setLayer(id, "Rename Layer") { it.copy(name = name) } }
         }
         d == "scale" -> SizeDialog("Scale image", info.width, info.height, true, close) { w, h -> e.scaleImage(w, h) }
         d == "layer-bounds" -> {
@@ -452,17 +453,20 @@ private fun CurvesEditor(curves: Map<Channel, Curve>, onChange: (Map<Channel, Cu
         }
         Spacer(Modifier.height(10.dp))
         var dragIdx by remember { mutableStateOf(-1) }
+        val latestCurves by androidx.compose.runtime.rememberUpdatedState(curves)
+        val latestPts by androidx.compose.runtime.rememberUpdatedState(pts)
+        val latestOnChange by androidx.compose.runtime.rememberUpdatedState(onChange)
         Canvas(
             Modifier.fillMaxWidth().height(240.dp).clip(RoundedCornerShape(14.dp)).background(Color(0xFF141417)).border(1.dp, Ui.border, RoundedCornerShape(14.dp))
-                .pointerInput(channel, pts) {
+                .pointerInput(channel) {
                     awaitEachGesture {
                         val down = awaitFirstDown()
                         fun norm(o: Offset) = (o.x / size.width).coerceIn(0f, 1f) to (1f - o.y / size.height).coerceIn(0f, 1f)
                         val (nx, ny) = norm(down.position)
-                        var list = pts.toMutableList()
+                        var list = latestPts.toMutableList()
                         dragIdx = list.indexOfFirst { abs(it.first - nx) * size.width < 60 && abs(it.second - ny) * size.height < 60 }
                         if (dragIdx < 0) { list.add(nx to ny); list.sortBy { it.first }; dragIdx = list.indexOf(nx to ny) }
-                        onChange(curves + (channel to list.toList()))
+                        latestOnChange(latestCurves + (channel to list.toList()))
                         while (true) {
                             val ev = awaitPointerEvent()
                             val ch = ev.changes.firstOrNull() ?: break
@@ -472,13 +476,17 @@ private fun CurvesEditor(curves: Map<Channel, Curve>, onChange: (Map<Channel, Cu
                                 // Endpoints keep their x; inner points stay between neighbours.
                                 if (dragIdx == 0) x = list[0].first
                                 else if (dragIdx == list.size - 1) x = list.last().first
-                                else x = x.coerceIn(list[dragIdx - 1].first + 0.01f, list[dragIdx + 1].first - 0.01f)
+                                else {
+                                    val lo = list[dragIdx - 1].first + 0.01f
+                                    val hi = list[dragIdx + 1].first - 0.01f
+                                    x = if (lo <= hi) x.coerceIn(lo, hi) else (list[dragIdx - 1].first + list[dragIdx + 1].first) / 2f
+                                }
                                 // Dragging an inner point far off the graph deletes it.
                                 val outside = ch.position.y < -40 || ch.position.y > size.height + 40
                                 list = list.toMutableList()
-                                if (outside && dragIdx in 1 until list.size - 1) { list.removeAt(dragIdx); onChange(curves + (channel to list.toList())); break }
+                                if (outside && dragIdx in 1 until list.size - 1) { list.removeAt(dragIdx); latestOnChange(latestCurves + (channel to list.toList())); break }
                                 list[dragIdx] = x to y
-                                onChange(curves + (channel to list.toList()))
+                                latestOnChange(latestCurves + (channel to list.toList()))
                             }
                             ch.consume()
                         }

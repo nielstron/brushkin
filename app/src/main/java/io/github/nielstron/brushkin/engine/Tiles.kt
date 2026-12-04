@@ -37,11 +37,11 @@ class TiledBitmap(val width: Int, val height: Int, /** Color of a missing tile: 
 
     /** Indices of all tiles intersecting [r] (doc coordinates). */
     inline fun forTilesIn(r: Rect, block: (Int) -> Unit) {
+        if (r.isEmpty || r.right <= 0 || r.bottom <= 0 || r.left >= width || r.top >= height) return
         val x0 = (r.left.coerceAtLeast(0)) / TILE
         val y0 = (r.top.coerceAtLeast(0)) / TILE
         val x1 = ((r.right - 1).coerceAtMost(width - 1)) / TILE
         val y1 = ((r.bottom - 1).coerceAtMost(height - 1)) / TILE
-        if (r.right <= 0 || r.bottom <= 0 || r.left >= width || r.top >= height) return
         for (cy in y0..y1) for (cx in x0..x1) block(index(cx, cy))
     }
 

@@ -80,6 +80,8 @@ internal fun FilterSettings(vm: EditorViewModel, spec: FilterSpec, initial: List
     }
     var placing by remember(spec) { mutableStateOf<Int?>(null) }
     if (vm.filterPoint == null) placing = null
+    var pickingColor by remember(spec) { mutableStateOf<String?>(null) }
+    if (vm.filterPicking == null) pickingColor = null
 
     params.forEachIndexed { i, p ->
         if (i in rangeEnds || !p.isVisible(params, current)) return@forEachIndexed
@@ -108,7 +110,9 @@ internal fun FilterSettings(vm: EditorViewModel, spec: FilterSpec, initial: List
     }
     spec.colors.forEach { p ->
         if (!p.isVisible(params, current)) return@forEach
-        FilterColorRow(vm, p, pickedColors[p.key] ?: initialColors.getValue(p.key), p.isEnabled(params, current), p.displayLabel(params, current)) { pickedColors[p.key] = it }
+        FilterColorRow(vm, p, pickedColors[p.key] ?: initialColors.getValue(p.key), p.isEnabled(params, current), p.displayLabel(params, current), picking = pickingColor == p.key, onPickToggle = { active ->
+            pickingColor = if (active) p.key else null
+        }) { pickedColors[p.key] = it }
     }
 }
 
@@ -121,14 +125,14 @@ private fun RowAction(icon: androidx.compose.ui.graphics.vector.ImageVector, des
 
 /** The label on the left; the color's swatch and a picker from the image on the right. */
 @Composable
-private fun FilterColorRow(vm: EditorViewModel, param: Param, color: Int, enabled: Boolean, label: String, onChange: (Int) -> Unit) {
+private fun FilterColorRow(vm: EditorViewModel, param: Param, color: Int, enabled: Boolean, label: String, picking: Boolean, onPickToggle: (Boolean) -> Unit, onChange: (Int) -> Unit) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, color = if (enabled) Ui.text else Ui.muted, fontSize = 14.sp, modifier = Modifier.weight(1f).padding(end = 12.dp))
         if (enabled) {
-            val picking = vm.filterPicking != null
             RowAction(Icons.Rounded.Colorize, "Pick $label from the image", picking, true) {
                 vm.filterPoint = null
-                vm.filterPicking = if (picking) null else { c -> onChange(c); vm.filterPicking = null }
+                if (picking) { vm.filterPicking = null; onPickToggle(false) }
+                else { onPickToggle(true); vm.filterPicking = { c -> onChange(c); vm.filterPicking = null; onPickToggle(false) } }
             }
             ColorPicker(vm, label, color, outline = false) { it?.let(onChange) }
         } else Box(Modifier.padding(8.dp).size(24.dp).clip(CircleShape).background(Color(color)).border(1.dp, Ui.border, CircleShape))

@@ -244,7 +244,7 @@ object Xcf {
     private fun readColor(r: Reader, b: ByteBuffer): Int? {
         val format = r.str()
         val data = ByteArray(r.u32()); b.get(data)
-        fun channel(v: Float) = (v.coerceIn(0f, 1f) * 255f).roundToInt()
+        fun channel(v: Float) = ((if (v.isNaN()) 0f else v).coerceIn(0f, 1f) * 255f).roundToInt()
         val c = when {
             format == COLOR_FORMAT && data.size == 16 -> ByteBuffer.wrap(data).order(java.nio.ByteOrder.LITTLE_ENDIAN).let { p -> IntArray(4) { channel(p.float) } }
             format == "R'G'B'A u8" && data.size == 4 -> IntArray(4) { data[it].toInt() and 0xFF }
@@ -337,9 +337,15 @@ object Xcf {
         fun pixels(l: XLayer): Triple<TiledBitmap, Map<Long, Bitmap>, android.graphics.Rect?> {
             val px = readHierarchy(r, l.hierarchy, compression, prec, l.type, colormap, base)
             val t = Bitmap.createBitmap(l.w.coerceAtLeast(1), l.h.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-            t.setPixels(px, 0, l.w, 0, 0, l.w, l.h)
-            return LayerExtent.fromPlaced(t, l.ox, l.oy, w, h)
+            try {
+                t.setPixels(px, 0, l.w, 0, 0, l.w, l.h)
+                return LayerExtent.fromPlaced(t, l.ox, l.oy, w, h)
+            } finally {
+                t.recycle()
+            }
         }
+
+        val maskPrec = Precision(prec.bpc, linear = false, prec.kind)
 
         fun mask(l: XLayer): TiledBitmap? {
             if (l.mask == 0L) return null
@@ -347,10 +353,15 @@ object Xcf {
             val mw = r.u32(); val mh = r.u32(); r.str()
             while (true) { val t = r.u32(); val len = r.u32(); if (t == PROP_END) break; b.position(b.position() + len) }
             val hier = r.ptr()
-            val gray = readHierarchy(r, hier, compression, prec, 2, null, 1) // grayscale channel
+            val gray = readHierarchy(r, hier, compression, maskPrec, 2, null, 1) // grayscale channel
+            for (i in gray.indices) gray[i] = gray[i] or 0xFF000000.toInt()
             val bmp = Bitmap.createBitmap(mw, mh, Bitmap.Config.ARGB_8888)
-            bmp.setPixels(gray.map { it or 0xFF000000.toInt() }.toIntArray(), 0, mw, 0, 0, mw, mh)
-            return TiledBitmap.fromBitmap(bmp, w, h, l.ox, l.oy, fill = MASK_WHITE)
+            try {
+                bmp.setPixels(gray, 0, mw, 0, 0, mw, mh)
+                return TiledBitmap.fromBitmap(bmp, w, h, l.ox, l.oy, fill = MASK_WHITE)
+            } finally {
+                bmp.recycle()
+            }
         }
 
         // Build the tree. XCF lists items top-to-bottom; ITEM_PATH gives each item's position
@@ -369,10 +380,12 @@ object Xcf {
             )
         }
 
+        var topIndex = 0
+        val paths = xl.map { l -> l.path?.toList() ?: listOf(topIndex++) }
         fun build(prefix: List<Int>): List<Layer> {
             val out = ArrayList<Layer>()
             for ((i, l) in xl.withIndex()) {
-                val path = l.path?.toList() ?: listOf(i)
+                val path = paths[i]
                 if (path.size != prefix.size + 1 || path.subList(0, prefix.size) != prefix) continue
                 out.add(toLayer(l, if (l.group) build(path) else null))
             }
@@ -382,7 +395,10 @@ object Xcf {
         val layers = tree.ifEmpty { listOf(Layer(name = "Background", pixels = TiledBitmap(w, h))) }
         val activeIdx = xl.indexOfFirst { it.active }
         val activeName = if (activeIdx >= 0) xl[activeIdx].name else null
-        val active = flatten(layers).firstOrNull { it.name == activeName && it.children == null } ?: flatten(layers).last { it.children == null }
+        val allLayers = flatten(layers)
+        val active = allLayers.firstOrNull { it.name == activeName && it.children == null }
+            ?: allLayers.lastOrNull { it.children == null }
+            ?: layers.last()
         // Channels: saved selections, plus the selection itself (marked PROP_SELECTION).
         var selection: Selection? = null
         val channels = ArrayList<SavedChannel>()
@@ -402,7 +418,7 @@ object Xcf {
                 b.position(start + len)
             }
             if (cw != w || ch != h) return@runCatching
-            val gray = readHierarchy(r, r.ptr(), compression, prec, 2, null, 1)
+            val gray = readHierarchy(r, r.ptr(), compression, maskPrec, 2, null, 1)
             if (isSel) selection = Selection.fromBytes(ByteArray(gray.size) { (gray[it] and 0xFF).toByte() }, w, h)
             else channels.add(SavedChannel(name = name.ifEmpty { "Channel" }, mask = TiledBitmap.fromPixels(IntArray(gray.size) { (gray[it] and 0xFF) * 0x010101 or (0xFF shl 24) }, w, h, MASK_BLACK), color = color, opacity = opacity, visible = visible))
         }
@@ -456,20 +472,49 @@ object Xcf {
         val tilesX = (w + 63) / 64; val tilesY = (h + 63) / 64
         val ptrs = LongArray(tilesX * tilesY) { r.ptr() }
         val toSrgb = if (prec.linear) IntArray(256) { (255 * linToSrgb(it / 255f)).roundToInt() } else null
+        val inflater = if (compression == 2) Inflater() else null
+        val inflateBuf = if (compression == 2) ByteArray(64 * 64 * bpp) else null
+        try {
         for (ty in 0 until tilesY) for (tx in 0 until tilesX) {
             val tw = minOf(64, w - tx * 64); val th = minOf(64, h - ty * 64)
             val n = tw * th
+            val curPtr = ptrs[ty * tilesX + tx]
             val next = if (ty * tilesX + tx + 1 < ptrs.size) ptrs[ty * tilesX + tx + 1] else -1L
-            r.seek(ptrs[ty * tilesX + tx])
+            r.seek(curPtr)
             val data = when (compression) {
                 0 -> ByteArray(n * bpp).also { r.b.get(it) }
                 1 -> rle(r.b, n, bpp)
                 2 -> {
-                    val len = if (next > 0) (next - ptrs[ty * tilesX + tx]).toInt() else r.b.remaining()
+                    val len = if (next > curPtr) (next - curPtr).toInt() else r.b.remaining()
                     val comp = ByteArray(minOf(len, r.b.remaining())); r.b.get(comp)
-                    Inflater().run { setInput(comp); val o = ByteArray(n * bpp); var off = 0; while (off < o.size && !finished()) off += inflate(o, off, o.size - off); end(); o }
+                    val inf = inflater!!
+                    inf.reset(); inf.setInput(comp)
+                    val o = inflateBuf!!; val target = n * bpp
+                    var off = 0
+                    while (off < target && !inf.finished()) {
+                        val read = inf.inflate(o, off, target - off)
+                        if (read == 0 && (inf.needsInput() || inf.needsDictionary())) break
+                        off += read
+                    }
+                    o
                 }
                 else -> error("Unsupported compression $compression")
+            }
+            // Fast path for the common 8-bit sRGB RGB/RGBA case.
+            if (bpc == 1 && !prec.linear && (type == 0 || type == 1)) {
+                var idx = 0
+                for (y in 0 until th) {
+                    val row = (ty * 64 + y) * w + tx * 64
+                    for (x in 0 until tw) {
+                        val rr = data[idx].toInt() and 0xFF
+                        val gg = data[idx + 1].toInt() and 0xFF
+                        val bb = data[idx + 2].toInt() and 0xFF
+                        val aa = if (type == 1) data[idx + 3].toInt() and 0xFF else 255
+                        out[row + x] = (aa shl 24) or (rr shl 16) or (gg shl 8) or bb
+                        idx += bpp
+                    }
+                }
+                continue
             }
             // Pixels are interleaved, channels big-endian.
             for (i in 0 until n) {
@@ -484,6 +529,7 @@ object Xcf {
                         prec.kind == 2 -> java.lang.Float.intBitsToFloat(((data[o].toInt() and 0xFF) shl 24) or ((data[o + 1].toInt() and 0xFF) shl 16) or ((data[o + 2].toInt() and 0xFF) shl 8) or (data[o + 3].toInt() and 0xFF))
                         else -> ((((data[o].toLong() and 0xFF) shl 24) or ((data[o + 1].toLong() and 0xFF) shl 16) or ((data[o + 2].toLong() and 0xFF) shl 8) or (data[o + 3].toLong() and 0xFF)) / 4294967295.0).toFloat()
                     }
+                    if (v.isNaN()) v = 0f
                     v = v.coerceIn(0f, 1f)
                     return if (prec.linear && bpc > 1 && c < channels - (if (type == 1 || type == 3) 1 else 0)) (255 * linToSrgb(v)).roundToInt()
                     else (v * 255).roundToInt()
@@ -507,6 +553,9 @@ object Xcf {
                 }
                 out[py * w + px] = argb
             }
+        }
+        } finally {
+            inflater?.end()
         }
         return out
     }
@@ -590,7 +639,7 @@ object Xcf {
             out.patch64(hp, out.size.toLong())
             writeHierarchy(out, px, stack.width, stack.height, 1)
         }
-        os.write(out.toByteArray())
+        out.writeTo(os)
     }
 
     private class Bytes {
@@ -601,7 +650,7 @@ object Xcf {
         fun u32(v: Int) { ensure(4); a[size++] = (v ushr 24).toByte(); a[size++] = (v ushr 16).toByte(); a[size++] = (v ushr 8).toByte(); a[size++] = v.toByte() }
         fun u64(v: Long) { u32((v ushr 32).toInt()); u32(v.toInt()) }
         fun f32(v: Float) = u32(java.lang.Float.floatToIntBits(v))
-        fun bytes(b: ByteArray) { ensure(b.size); System.arraycopy(b, 0, a, size, b.size); size += b.size }
+        fun bytes(b: ByteArray, off: Int = 0, len: Int = b.size - off) { ensure(len); System.arraycopy(b, off, a, size, len); size += len }
         fun str(s: String) { bytes(s.toByteArray(Charsets.US_ASCII)) }
         fun xstr(s: String) { val b = s.toByteArray(Charsets.UTF_8); u32(b.size + 1); bytes(b); u8(0) }
         fun patch64(pos: Int, v: Long) { for (k in 0 until 8) a[pos + k] = (v ushr (56 - 8 * k)).toByte() }
@@ -611,7 +660,7 @@ object Xcf {
             a[lenPos] = (len ushr 24).toByte(); a[lenPos + 1] = (len ushr 16).toByte(); a[lenPos + 2] = (len ushr 8).toByte(); a[lenPos + 3] = len.toByte()
         }
         fun parasite(name: String, text: String) { xstr(name); u32(1); val b = text.toByteArray(Charsets.UTF_8); u32(b.size); bytes(b) } // 1: persistent
-        fun toByteArray() = a.copyOf(size)
+        fun writeTo(os: OutputStream) = os.write(a, 0, size)
     }
 
     private fun writeLayer(out: Bytes, l: Layer, path: List<Int>, s: Stack, active: Boolean, liveEffects: Boolean) {
@@ -646,7 +695,9 @@ object Xcf {
         out.patch64(hierPos, out.size.toLong())
         val px = if (l.children != null) IntArray(lw * lh)
             else if (reg == android.graphics.Rect(0, 0, s.width, s.height) && l.outside.isEmpty()) l.pixels.toPixels()
-            else LayerExtent.render(l, reg).let { b -> IntArray(lw * lh).also { b.getPixels(it, 0, lw, 0, 0, lw, lh) } }
+            else LayerExtent.render(l, reg).let { b ->
+                try { IntArray(lw * lh).also { b.getPixels(it, 0, lw, 0, 0, lw, lh) } } finally { b.recycle() }
+            }
         writeHierarchy(out, px, lw, lh, 4)
         // GIMP lists the last-applied effect first.
         live.asReversed().forEachIndexed { i, (e, filter) ->
@@ -663,9 +714,14 @@ object Xcf {
         out.patch64(mh, out.size.toLong())
         // The mask matches the layer's extent; beyond the canvas it's white (fully shown).
         val mpx = if (lw == s.width && lh == s.height && reg.left == 0 && reg.top == 0) m.toPixels() else {
-            val mb = Bitmap.createBitmap(lw, lh, Bitmap.Config.ARGB_8888); mb.eraseColor(MASK_WHITE)
-            val c = android.graphics.Canvas(mb); c.translate(-reg.left.toFloat(), -reg.top.toFloat()); Compositor.drawTiles(c, m, null, null)
-            IntArray(lw * lh).also { mb.getPixels(it, 0, lw, 0, 0, lw, lh) }
+            val mb = Bitmap.createBitmap(lw, lh, Bitmap.Config.ARGB_8888)
+            try {
+                mb.eraseColor(MASK_WHITE)
+                val c = android.graphics.Canvas(mb); c.translate(-reg.left.toFloat(), -reg.top.toFloat()); Compositor.drawTiles(c, m, null, null)
+                IntArray(lw * lh).also { mb.getPixels(it, 0, lw, 0, 0, lw, lh) }
+            } finally {
+                mb.recycle()
+            }
         }
         writeHierarchy(out, mpx, lw, lh, 1)
     }
@@ -705,22 +761,26 @@ object Xcf {
         val tilePos = IntArray(tilesX * tilesY) { val p = out.size; out.u64(0); p }
         out.u64(0)
         val deflater = Deflater(6)
-        for (ty in 0 until tilesY) for (tx in 0 until tilesX) {
-            val tw = minOf(64, w - tx * 64); val th = minOf(64, h - ty * 64)
-            val raw = ByteArray(tw * th * bpp)
-            var o = 0
-            for (y in 0 until th) for (x in 0 until tw) {
-                val c = px[(ty * 64 + y) * w + tx * 64 + x]
-                if (bpp == 4) { raw[o++] = (c shr 16).toByte(); raw[o++] = (c shr 8).toByte(); raw[o++] = c.toByte(); raw[o++] = (c ushr 24).toByte() }
-                else raw[o++] = luma(c).toByte()
+        val raw = ByteArray(64 * 64 * bpp)
+        val chunk = ByteArray(64 * 64 * bpp + 64)
+        try {
+            for (ty in 0 until tilesY) for (tx in 0 until tilesX) {
+                val tw = minOf(64, w - tx * 64); val th = minOf(64, h - ty * 64)
+                var o = 0
+                for (y in 0 until th) for (x in 0 until tw) {
+                    val c = px[(ty * 64 + y) * w + tx * 64 + x]
+                    if (bpp == 4) { raw[o++] = (c shr 16).toByte(); raw[o++] = (c shr 8).toByte(); raw[o++] = c.toByte(); raw[o++] = (c ushr 24).toByte() }
+                    else raw[o++] = luma(c).toByte()
+                }
+                deflater.reset(); deflater.setInput(raw, 0, o); deflater.finish()
+                out.patch64(tilePos[ty * tilesX + tx], out.size.toLong())
+                while (!deflater.finished()) {
+                    val n = deflater.deflate(chunk)
+                    if (n > 0) out.bytes(chunk, 0, n)
+                }
             }
-            deflater.reset(); deflater.setInput(raw); deflater.finish()
-            val chunk = ByteArray(raw.size + 64)
-            val baos = ByteArrayOutputStream()
-            while (!deflater.finished()) { val n = deflater.deflate(chunk); baos.write(chunk, 0, n) }
-            out.patch64(tilePos[ty * tilesX + tx], out.size.toLong())
-            out.bytes(baos.toByteArray())
+        } finally {
+            deflater.end()
         }
-        deflater.end()
     }
 }

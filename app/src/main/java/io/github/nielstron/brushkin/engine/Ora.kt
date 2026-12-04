@@ -65,11 +65,13 @@ object Ora {
                         xml.append("</layer>\n")
                     }
                     zip.putNextEntry(ZipEntry(src))
-                    (if (whole) l.pixels.toBitmap() else LayerExtent.render(l, reg)).compress(Bitmap.CompressFormat.PNG, 100, zip)
+                    val lb = if (whole) l.pixels.toBitmap() else LayerExtent.render(l, reg)
+                    try { lb.compress(Bitmap.CompressFormat.PNG, 100, zip) } finally { lb.recycle() }
                     zip.closeEntry()
                     if (m != null) {
                         zip.putNextEntry(ZipEntry("data/layer${i}_mask.png"))
-                        m.toBitmap().compress(Bitmap.CompressFormat.PNG, 100, zip)
+                        val mb = m.toBitmap()
+                        try { mb.compress(Bitmap.CompressFormat.PNG, 100, zip) } finally { mb.recycle() }
                         zip.closeEntry()
                     }
                 }
@@ -80,7 +82,10 @@ object Ora {
             for ((k, ch) in stack.channels.withIndex()) {
                 val src = "data/channel$k.png"
                 xml.append("<brushkin-channel name=\"${esc(ch.name)}\" src=\"$src\" color=\"#%08X\" opacity=\"${ch.opacity}\" visible=\"${ch.visible}\"/>\n".format(ch.color))
-                zip.putNextEntry(ZipEntry(src)); ch.mask.toBitmap().compress(Bitmap.CompressFormat.PNG, 100, zip); zip.closeEntry()
+                zip.putNextEntry(ZipEntry(src))
+                val cb = ch.mask.toBitmap()
+                try { cb.compress(Bitmap.CompressFormat.PNG, 100, zip) } finally { cb.recycle() }
+                zip.closeEntry()
             }
             xml.append("</image>\n")
             zip.putNextEntry(ZipEntry("stack.xml")); zip.write(xml.toString().toByteArray()); zip.closeEntry()
@@ -88,10 +93,18 @@ object Ora {
             zip.putNextEntry(ZipEntry("brushkin/export-metadata.json")); zip.write(stack.exportMetadata.toJson().toByteArray()); zip.closeEntry()
 
             val merged = Compositor.flatten(stack)
-            zip.putNextEntry(ZipEntry("mergedimage.png")); merged.compress(Bitmap.CompressFormat.PNG, 100, zip); zip.closeEntry()
-            val ts = minOf(256f / stack.width, 256f / stack.height, 1f)
-            val thumb = Bitmap.createScaledBitmap(merged, (stack.width * ts).toInt().coerceAtLeast(1), (stack.height * ts).toInt().coerceAtLeast(1), true)
-            zip.putNextEntry(ZipEntry("Thumbnails/thumbnail.png")); thumb.compress(Bitmap.CompressFormat.PNG, 100, zip); zip.closeEntry()
+            try {
+                zip.putNextEntry(ZipEntry("mergedimage.png")); merged.compress(Bitmap.CompressFormat.PNG, 100, zip); zip.closeEntry()
+                val ts = minOf(256f / stack.width, 256f / stack.height, 1f)
+                val thumb = Bitmap.createScaledBitmap(merged, (stack.width * ts).toInt().coerceAtLeast(1), (stack.height * ts).toInt().coerceAtLeast(1), true)
+                try {
+                    zip.putNextEntry(ZipEntry("Thumbnails/thumbnail.png")); thumb.compress(Bitmap.CompressFormat.PNG, 100, zip); zip.closeEntry()
+                } finally {
+                    if (thumb !== merged) thumb.recycle()
+                }
+            } finally {
+                merged.recycle()
+            }
         }
     }
 
@@ -127,9 +140,10 @@ object Ora {
                     "param" -> if (filterAttrs != null) { val name = attrs()["name"]; val value = parser.nextText(); if (name != null) filterParams.add(name to value) }
                     "brushkin-channel" -> {
                         val a = attrs()
-                        val bytes = a["src"]?.let { files[it] } ?: continue
+                        val bytes = a["src"]?.let { files.remove(it) } ?: continue
                         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: continue
-                        channels.add(SavedChannel(name = a["name"] ?: "Channel", mask = TiledBitmap.fromBitmap(bmp, w, h, fill = MASK_BLACK),
+                        val mask = try { TiledBitmap.fromBitmap(bmp, w, h, fill = MASK_BLACK) } finally { bmp.recycle() }
+                        channels.add(SavedChannel(name = a["name"] ?: "Channel", mask = mask,
                             color = a["color"]?.removePrefix("#")?.toLongOrNull(16)?.toInt() ?: 0xFFE5484D.toInt(),
                             opacity = a["opacity"]?.toFloatOrNull() ?: 0.5f, visible = a["visible"] == "true"))
                     }
@@ -143,12 +157,12 @@ object Ora {
                     "layer" -> {
                         val a = attrs()
                         val src = a["src"] ?: continue
-                        val bytes = files[src] ?: continue
+                        val bytes = files.remove(src) ?: continue
                         val bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: continue
                         val x = a["x"]?.toFloatOrNull()?.toInt() ?: 0
                         val y = a["y"]?.toFloatOrNull()?.toInt() ?: 0
                         val (vis, op, mode) = common(a)
-                        val (px, outside, bounds) = LayerExtent.fromPlaced(bmp, x, y, w, h)
+                        val (px, outside, bounds) = try { LayerExtent.fromPlaced(bmp, x, y, w, h) } finally { bmp.recycle() }
                         val l = Layer(
                             name = a["name"] ?: "Layer",
                             pixels = px, outside = outside, bounds = bounds,
@@ -156,10 +170,10 @@ object Ora {
                             effects = a["brushkin-effects"]?.let { runCatching { LayerEffect.listFromJson(it) }.getOrNull() } ?: emptyList(),
                             visible = vis, opacity = op, mode = mode,
                             lockAlpha = a["alpha-preserve"] == "true",
-                            mask = a["brushkin-mask"]?.let { files[it] }
+                            mask = a["brushkin-mask"]?.let { files.remove(it) }
                                 ?.let { BitmapFactory.decodeByteArray(it, 0, it.size, opts) }
                                 // Masks are stored canvas-sized at the origin, whatever the layer's extent.
-                                ?.let { TiledBitmap.fromBitmap(it, w, h, 0, 0, fill = MASK_WHITE) },
+                                ?.let { mb -> try { TiledBitmap.fromBitmap(mb, w, h, 0, 0, fill = MASK_WHITE) } finally { mb.recycle() } },
                             maskEnabled = a["brushkin-mask-enabled"] != "false",
                             text = a["brushkin-text"]?.let { TextSpec.fromJson(it) },
                         )
@@ -197,7 +211,7 @@ object Ora {
         if (layers.isEmpty()) layers.add(Layer(name = "Background", pixels = TiledBitmap(w, h)))
         val st = Stack(w, h, layers, activeId, guides = guides, channels = channels,
             exportMetadata = files["brushkin/export-metadata.json"]?.let { io.github.nielstron.brushkin.export.ExportMetadata.fromJson(it.toString(Charsets.UTF_8)) } ?: io.github.nielstron.brushkin.export.ExportMetadata())
-        return if (st.find(activeId) != null) st else st.copy(activeId = st.all.last { !it.isGroup }.id)
+        return if (st.find(activeId) != null) st else st.copy(activeId = (st.all.lastOrNull { !it.isGroup } ?: st.all.last()).id)
     }
 
     /**

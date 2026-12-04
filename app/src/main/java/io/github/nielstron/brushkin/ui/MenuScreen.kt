@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
@@ -341,7 +342,7 @@ fun MenuScreen(vm: EditorViewModel, info: DocInfo, files: FileActions, holder: C
                             Text("Recent operations", color = Ui.muted, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                         }
                     }
-                    items(recent, key = { "recent/${it.section}/${it.label}" }) { c -> CmdRow(c, showSection = true) { run(c) } }
+                    itemsIndexed(recent, key = { idx, it -> "recent/${it.section}/${it.label}/$idx" }) { _, c -> CmdRow(c, showSection = true) { run(c) } }
                     item(key = "recent-divider") { Box(Modifier.fillMaxWidth().height(1.dp).background(Ui.border)) }
                 }
                 for (section in all.map { it.section }.distinct()) {
@@ -355,7 +356,7 @@ fun MenuScreen(vm: EditorViewModel, info: DocInfo, files: FileActions, holder: C
                             Icon(if (expanded) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, tint = Ui.muted)
                         }
                     }
-                    if (expanded) items(all.filter { it.section == section }, key = { "${it.section}/${it.label}" }) { c -> CmdRow(c, false) { run(c) } }
+                    if (expanded) itemsIndexed(all.filter { it.section == section }, key = { idx, it -> "${it.section}/${it.label}/$idx" }) { _, c -> CmdRow(c, false) { run(c) } }
                     item(key = "d$section") { Box(Modifier.fillMaxWidth().height(1.dp).background(Ui.border)) }
                 }
             }

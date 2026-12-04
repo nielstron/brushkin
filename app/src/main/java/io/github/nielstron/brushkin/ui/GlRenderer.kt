@@ -208,7 +208,10 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
         when {
             isFloatTarget -> f!!.remainder?.let { drawTiles(tileProg, it, m, filter, 1f) }
             p != null && !p.mask -> drawTiles(tileProg, p.tiles, m, filter, p.scale)
-            else -> drawTiles(tileProg, io.github.nielstron.brushkin.engine.Compositor.displayPixels?.invoke(l) ?: l.pixels, m, filter, 1f)
+            else -> {
+                val px = io.github.nielstron.brushkin.engine.Compositor.displayPixels?.invoke(l) ?: l.pixels
+                if (px.fill != 0 || !px.isEmpty()) drawTiles(tileProg, px, m, filter, 1f)
+            }
         }
         if (isFloatTarget) drawFloating(f!!, m, filter, opacity)
     }
@@ -236,7 +239,7 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
         }
         val rectLoc = glGetUniformLocation(prog, "uRect")
         for (i in t.tiles.indices) {
-            val b = t.tiles[i] ?: continue
+            val b = t.tiles[i] ?: if (t.fill != 0) fillTile(t.fill) else continue
             if (!visible(m, t.tileX(i) * scale, t.tileY(i) * scale, TILE * scale)) continue
             glUniform4f(rectLoc, t.tileX(i) * scale, t.tileY(i) * scale, TILE * scale, TILE * scale)
             bindBitmap(0, b, prog, filter)
@@ -310,7 +313,7 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
         val ai = atlases.entries.iterator()
         while (ai.hasNext()) {
             val e = ai.next()
-            if (frameNo - e.value.used > 300) { glDeleteTextures(1, intArrayOf(e.value.id), 0); ai.remove() }
+            if (frameNo - e.value.used > 32) { glDeleteTextures(1, intArrayOf(e.value.id), 0); ai.remove() }
         }
         if (textures.size < 256) return
         val it = textures.entries.iterator()

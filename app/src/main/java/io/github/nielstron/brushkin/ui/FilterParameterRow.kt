@@ -42,7 +42,8 @@ private val FIELD_HEIGHT = 40.dp
 
 /** Wide enough for the longest number the setting's slider range can show. */
 private fun numberFieldWidth(param: Param, digits: Int): Dp {
-    val range = if (param.range.endInclusive - param.range.start > 0) param.range else param.allowedRange
+    val span = param.range.endInclusive - param.range.start
+    val range = if (span.isFinite() && span > 0f) param.range else param.allowedRange
     val whole = maxOf(formatFilterNumber(range.start, 0).length, formatFilterNumber(range.endInclusive, 0).length)
     val characters = whole + if (digits > 0) digits.coerceAtMost(3) + 1 else 0
     return (characters * 9 + 20).dp.coerceIn(56.dp, 104.dp)
@@ -197,5 +198,5 @@ private fun NumberField(param: Param, value: Float, enabled: Boolean, error: Mut
 private fun NumberError(param: Param) =
     Text("Enter ${if (param.integral) "a whole number" else "a number"} from ${param.allowedRange.start} to ${param.allowedRange.endInclusive}", color = androidx.compose.ui.graphics.Color(0xFFFF8A80), fontSize = 12.sp)
 
-internal fun roundFilterNumber(value: Float, digits: Int): Float = java.math.BigDecimal(value.toString()).setScale(digits.coerceIn(0, 6), java.math.RoundingMode.HALF_UP).toFloat()
-private fun formatFilterNumber(value: Float, digits: Int): String = java.math.BigDecimal(value.toString()).setScale(digits.coerceIn(0, 6), java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()
+internal fun roundFilterNumber(value: Float, digits: Int): Float = if (!value.isFinite()) 0f else java.math.BigDecimal(value.toString()).setScale(digits.coerceIn(0, 6), java.math.RoundingMode.HALF_UP).toFloat()
+private fun formatFilterNumber(value: Float, digits: Int): String = if (!value.isFinite()) "0" else java.math.BigDecimal(value.toString()).setScale(digits.coerceIn(0, 6), java.math.RoundingMode.HALF_UP).stripTrailingZeros().toPlainString()

@@ -132,7 +132,12 @@ object LayerBuffers {
     private fun writeBack(src: TiledBitmap, rendered: Long, sel: Bitmap?, px: IntArray): TiledBitmap {
         val w = src.width; val h = src.height
         val result = TiledBitmap(w, h, src.fill)
-        val mask = sel?.let { Selection.maskBytes(Bitmap.createBitmap(it, 0, 0, w, h), w, h) }
+        val mask = sel?.let {
+            if (it.width == w && it.height == h) Selection.maskBytes(it, w, h)
+            else Bitmap.createBitmap(it, 0, 0, w, h).let { crop ->
+                try { Selection.maskBytes(crop, w, h) } finally { crop.recycle() }
+            }
+        }
         val orig = if (mask != null) IntArray(TILE * TILE) else null
         for (i in result.tiles.indices) {
             val x = result.tileX(i); val y = result.tileY(i)
