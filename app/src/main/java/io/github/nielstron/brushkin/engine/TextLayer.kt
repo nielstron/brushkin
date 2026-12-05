@@ -63,41 +63,53 @@ data class TextSpec(
 
     /** The text rendered unpositioned (for placing as a floating layer). */
     fun renderBox(): Bitmap {
+        val (w, h, draw) = prepareBox(linearText = false)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        draw(Canvas(bmp))
+        return bmp
+    }
+
+    private fun prepareBox(linearText: Boolean): Triple<Int, Int, (Canvas) -> Unit> {
+        val flags = if (linearText) Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG else Paint.ANTI_ALIAS_FLAG
+        val basePaint = Paint(flags).apply { typeface = this@TextSpec.typeface; textSize = size; color = this@TextSpec.color }
         val bw = boxWidth
         if (bw != null) {
             // Fixed box: wrap lines like GIMP's fixed text boxes.
-            val tp = android.text.TextPaint(paint())
+            val tp = android.text.TextPaint(basePaint)
             val pad = size * 0.15f
             val inner = (bw - pad * 2).toInt().coerceAtLeast(1)
             val align = if (center) android.text.Layout.Alignment.ALIGN_CENTER else android.text.Layout.Alignment.ALIGN_NORMAL
             val layout = android.text.StaticLayout.Builder.obtain(shown, 0, shown.length, tp, inner).setAlignment(align).setIncludePad(false).build()
-            val bmp = Bitmap.createBitmap(bw.toInt().coerceAtLeast(1), (layout.height + pad * 2).toInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
-            val c = Canvas(bmp)
-            c.translate(pad, pad)
-            if (outline) {
+            val w = bw.toInt().coerceAtLeast(1)
+            val h = (layout.height + pad * 2).toInt().coerceAtLeast(1)
+            val outLayout = if (outline) {
                 val op = android.text.TextPaint(outlinePaint(tp))
-                android.text.StaticLayout.Builder.obtain(shown, 0, shown.length, op, inner).setAlignment(align).setIncludePad(false).build().draw(c)
+                android.text.StaticLayout.Builder.obtain(shown, 0, shown.length, op, inner).setAlignment(align).setIncludePad(false).build()
+            } else null
+            return Triple(w, h) { c ->
+                c.save()
+                c.translate(pad, pad)
+                outLayout?.draw(c)
+                layout.draw(c)
+                c.restore()
             }
-            layout.draw(c)
-            return bmp
         }
-        val p = paint()
         val lines = shown.split('\n')
-        val fm = p.fontMetrics
+        val fm = basePaint.fontMetrics
         val lineH = fm.descent - fm.ascent
         val pad = size * 0.15f
-        val widest = lines.maxOf { p.measureText(it) }
+        val widest = lines.maxOf { basePaint.measureText(it) }
         val w = (widest + pad * 2).toInt().coerceAtLeast(1)
         val h = (lineH * lines.size + pad * 2).toInt().coerceAtLeast(1)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        lines.forEachIndexed { i, line ->
-            val y = pad - fm.ascent + i * lineH
-            val x = pad + if (center) (widest - p.measureText(line)) / 2 else 0f
-            if (outline) c.drawText(line, x, y, outlinePaint(p))
-            c.drawText(line, x, y, p)
+        val outPaint = if (outline) outlinePaint(basePaint) else null
+        return Triple(w, h) { c ->
+            lines.forEachIndexed { i, line ->
+                val y = pad - fm.ascent + i * lineH
+                val x = pad + if (center) (widest - basePaint.measureText(line)) / 2 else 0f
+                if (outPaint != null) c.drawText(line, x, y, outPaint)
+                c.drawText(line, x, y, basePaint)
+            }
         }
-        return bmp
     }
 
     private fun outlinePaint(p: Paint) = Paint(p).apply { style = Paint.Style.STROKE; strokeWidth = size * 0.08f; color = outlineColor; strokeJoin = Paint.Join.ROUND }
@@ -117,18 +129,39 @@ data class TextSpec(
     /** Render into a full-canvas layer. */
     fun renderLayer(w: Int, h: Int): TiledBitmap {
         val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out)
-        val bp = bezierPath()
-        if (bp != null) {
-            pathMatrix?.let { values -> c.concat(Matrix().apply { setValues(values) }) }
-            val p = paint()
-            val line = shown.replace('\n', ' ')
-            if (outline) c.drawTextOnPath(line, bp, 0f, 0f, outlinePaint(p))
-            c.drawTextOnPath(line, bp, 0f, 0f, p)
-        } else {
-            c.drawBitmap(renderBox(), matrix(), Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+        try {
+            val c = Canvas(out)
+            val bp = bezierPath()
+            if (bp != null) {
+                pathMatrix?.let { values -> c.concat(Matrix().apply { setValues(values) }) }
+                val p = paint()
+                val line = shown.replace('\n', ' ')
+                if (outline) c.drawTextOnPath(line, bp, 0f, 0f, outlinePaint(p))
+                c.drawTextOnPath(line, bp, 0f, 0f, p)
+            } else {
+                val m = matrix()
+                val sx = kotlin.math.hypot(matrix[0], matrix[3])
+                val sy = kotlin.math.hypot(matrix[1], matrix[4])
+                if (maxOf(sx, sy) > 1.01f && matrix[6] == 0f && matrix[7] == 0f) {
+                    val (bw, bh, draw) = prepareBox(linearText = true)
+                    c.save()
+                    c.concat(m)
+                    c.clipRect(0, 0, bw, bh)
+                    draw(c)
+                    c.restore()
+                } else {
+                    val box = renderBox()
+                    try {
+                        c.drawBitmap(box, m, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
+                    } finally {
+                        box.recycle()
+                    }
+                }
+            }
+            return TiledBitmap.fromBitmap(out)
+        } finally {
+            out.recycle()
         }
-        return TiledBitmap.fromBitmap(out)
     }
 
     fun toJson(): String = JSONObject().apply {
@@ -141,8 +174,58 @@ data class TextSpec(
         if (outlineColor != 0xFFFFFFFF.toInt()) put("outlineColor", outlineColor)
     }.toString()
 
-    override fun equals(other: Any?) = other is TextSpec && toJson() == other.toJson()
-    override fun hashCode() = toJson().hashCode()
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is TextSpec) return false
+        return text == other.text &&
+            sameFloat(size, other.size) &&
+            family == other.family &&
+            bold == other.bold &&
+            italic == other.italic &&
+            color == other.color &&
+            outline == other.outline &&
+            sameFloats(matrix, other.matrix) &&
+            sameFloats(path, other.path) &&
+            pathClosed == other.pathClosed &&
+            sameNullableFloat(boxWidth, other.boxWidth) &&
+            center == other.center &&
+            outlineColor == other.outlineColor &&
+            sameFloats(pathMatrix, other.pathMatrix)
+    }
+
+    override fun hashCode(): Int {
+        var h = text.hashCode()
+        h = 31 * h + normFloatHash(size)
+        h = 31 * h + family.hashCode()
+        h = 31 * h + bold.hashCode()
+        h = 31 * h + italic.hashCode()
+        h = 31 * h + color
+        h = 31 * h + outline.hashCode()
+        h = 31 * h + floatsHash(matrix)
+        h = 31 * h + floatsHash(path)
+        h = 31 * h + pathClosed.hashCode()
+        h = 31 * h + (boxWidth?.let(::normFloatHash) ?: 0)
+        h = 31 * h + center.hashCode()
+        h = 31 * h + outlineColor
+        h = 31 * h + floatsHash(pathMatrix)
+        return h
+    }
+
+    private fun sameFloat(a: Float, b: Float) = a == b || (a.isNaN() && b.isNaN())
+    private fun sameNullableFloat(a: Float?, b: Float?) = if (a == null || b == null) a == null && b == null else sameFloat(a, b)
+    private fun normFloatHash(v: Float) = (if (v == 0f) 0f else v).hashCode()
+    private fun sameFloats(a: FloatArray?, b: FloatArray?): Boolean {
+        if (a === b) return true
+        if (a == null || b == null || a.size != b.size) return false
+        for (i in a.indices) if (!sameFloat(a[i], b[i])) return false
+        return true
+    }
+    private fun floatsHash(a: FloatArray?): Int {
+        if (a == null) return 0
+        var h = 1
+        for (v in a) h = 31 * h + normFloatHash(v)
+        return h
+    }
 
     companion object {
         /** Fonts shipped with the app (assets/fonts), by family name; set at startup. */

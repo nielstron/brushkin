@@ -49,6 +49,7 @@ class TiledBitmap(val width: Int, val height: Int, /** Color of a missing tile: 
         val t = TiledBitmap(width, height, fill)
         // Sharing references is safe because of copy-on-write.
         System.arraycopy(tiles, 0, t.tiles, 0, tiles.size)
+        for (i in tiles.indices) t.versions.set(i, versions.get(i))
         return t
     }
 
@@ -179,7 +180,7 @@ class TiledBitmap(val width: Int, val height: Int, /** Color of a missing tile: 
                 c.drawBitmap(src, Rect(l, tp, r, b), Rect(l - sx, tp - sy, r - sx, b - sy), null)
                 // Drop tiles that equal the fill (fully transparent layer tiles, all-white mask tiles).
                 tile.getPixels(tmp, 0, TILE, 0, 0, TILE, TILE)
-                if (!isFill(tmp, fill)) t.tiles[t.index(cx, cy)] = tile
+                if (!isFill(tmp, fill)) t.tiles[t.index(cx, cy)] = tile else tile.recycle()
             }
             return t
         }

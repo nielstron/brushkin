@@ -134,7 +134,9 @@ private val FILLER_WORDS = ("a an the of to for in on at by be is are as and or 
     "set sets adjust adjusts adjustment apply applies applied control controls specify specifies define defines determine determines number when will which into " +
     "per create creates effect image buffer filter operation result make makes change changes input output").split(' ').toSet()
 
-private fun meaningfulWords(text: String) = Regex("[a-z0-9]+").findAll(text.lowercase()).map { it.value }.filter { it !in FILLER_WORDS }.toList()
+private val WORD_REGEX = Regex("[a-z0-9]+")
+
+private fun meaningfulWords(text: String) = WORD_REGEX.findAll(text.lowercase()).map { it.value }.filter { it !in FILLER_WORDS }.toList()
 private fun sameWord(a: String, b: String) = a == b || (a.length >= 4 && b.length >= 4 && a.take(4) == b.take(4))
 
 /** False when at least 70% of [text]'s meaningful words are already in [label]. */

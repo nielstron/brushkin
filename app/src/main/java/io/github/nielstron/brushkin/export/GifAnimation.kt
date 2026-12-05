@@ -5,9 +5,22 @@ import io.github.nielstron.brushkin.codec.NativeExport
 import io.github.nielstron.brushkin.engine.Compositor
 import io.github.nielstron.brushkin.engine.Stack
 
+internal val FRAME_DELAY_REGEX = Regex("\\((\\d+)\\s*ms\\)", RegexOption.IGNORE_CASE)
+
+internal fun frameDisposalMode(name: String, options: ImageExportOptions): FrameDisposal =
+    if (options.forceDisposal) options.disposal else when {
+        name.contains("(replace)", true) -> FrameDisposal.REPLACE
+        name.contains("(combine)", true) -> FrameDisposal.COMBINE
+        else -> options.disposal
+    }
+
+internal fun frameDelayMs(name: String, options: ImageExportOptions): Int =
+    if (options.forceFrameDelay) options.frameDelay
+    else FRAME_DELAY_REGEX.find(name)?.groupValues?.get(1)?.toIntOrNull() ?: options.frameDelay
+
 private fun gifHandle(width:Int,height:Int,options:ImageExportOptions,animated:Boolean):Long {
     val comment=options.comment.takeIf{options.saveComment}.orEmpty()
-    require(comment.all{it.code<=127}) { "GIF comments support ASCII characters only" }
+    require(comment.all{it.code in 1..127}) { "GIF comments support ASCII characters only" }
     return NativeExport.gifStart(width,height,if(!animated || (!options.loopForever && options.repeats==1))-1 else if(options.loopForever)0 else options.repeats-1,comment)
 }
 private fun gifFrame(handle:Long,frame:Bitmap,options:ImageExportOptions,delay:Int,disposal:Int) {
@@ -20,22 +33,15 @@ fun encodeStaticGif(source:Bitmap,options:ImageExportOptions):ByteArray {
 }
 fun encodeGifAnimation(stack:Stack,options:ImageExportOptions):ByteArray {
     val handle=gifHandle(stack.width,stack.height,options,true)
-    fun mode(index:Int):FrameDisposal {
-        val name=stack.layers[index].name
-        return if(options.forceDisposal)options.disposal else when {
-            name.contains("(replace)",true)->FrameDisposal.REPLACE
-            name.contains("(combine)",true)->FrameDisposal.COMBINE
-            else->options.disposal
-        }
-    }
     var accumulated=emptyList<io.github.nielstron.brushkin.engine.Layer>()
     try {
-        stack.layers.forEachIndexed { index,layer ->
-            accumulated=if(mode(index)==FrameDisposal.COMBINE)accumulated+layer.copy(visible=true) else listOf(layer.copy(visible=true))
+        for (layer in stack.layers) {
+            accumulated=if(frameDisposalMode(layer.name, options)==FrameDisposal.COMBINE)accumulated+layer.copy(visible=true) else listOf(layer.copy(visible=true))
             val frame=Compositor.flatten(stack.copy(layers=accumulated))
-            val delay=if(options.forceFrameDelay)options.frameDelay else Regex("\\((\\d+)\\s*ms\\)",RegexOption.IGNORE_CASE).find(layer.name)?.groupValues?.get(1)?.toIntOrNull() ?: options.frameDelay
-            val disposal=if(mode((index+1)%stack.layers.size)==FrameDisposal.COMBINE) 1 else 2
-            try{gifFrame(handle,frame,options,delay,disposal)}finally{frame.recycle()}
+            val delay=frameDelayMs(layer.name, options)
+            // Every emitted frame is already a full-canvas composite of accumulated layers, so clearing
+            // to background (2) before the next frame avoids ghosting through transparent regions and on loop wrap.
+            try{gifFrame(handle,frame,options,delay,2)}finally{frame.recycle()}
         }
         return NativeExport.gifFinish(handle)
     } finally {NativeExport.gifClose(handle)}

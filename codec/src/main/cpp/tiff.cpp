@@ -29,7 +29,11 @@ tmsize_t writeProc(thandle_t, void *, tmsize_t) { return 0; }
 toff_t seekProc(thandle_t h, toff_t offset, int whence) {
   auto m = static_cast<Memory *>(h);
   toff_t base = whence == SEEK_CUR ? m->position : whence == SEEK_END ? m->data.size() : 0;
-  m->position = base + offset;
+  const int64_t delta = static_cast<int64_t>(offset);
+  if (delta < 0 && static_cast<uint64_t>(-(delta + 1)) + 1 > base)
+    m->position = 0;
+  else
+    m->position = base + offset;
   return m->position;
 }
 int closeProc(thandle_t) { return 0; }

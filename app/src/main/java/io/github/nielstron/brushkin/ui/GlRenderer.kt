@@ -26,6 +26,8 @@ class Frame(
     val filter: Boolean,
     /** Loupe: screen rect and its doc→screen matrix. */
     val loupe: Pair<RectF, Matrix>?,
+    val floating: Floating? = null,
+    val floatingMatrix: Matrix? = null,
 )
 
 /**
@@ -53,6 +55,7 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
     private class Atlas(val id: Int, val cols: Int, val rows: Int, val bmps: Array<Bitmap?>, val gens: IntArray, var used: Long)
     private val atlases = java.util.IdentityHashMap<TiledBitmap, Atlas>()
     private var maxTex = 4096
+    private var oversized: Triple<Bitmap, Int, Bitmap>? = null
     private val clearTile by lazy { Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ARGB_8888) }
     /** Solid tiles standing in for missing tiles of a given fill color (white/black masks). */
     private val fillTiles = HashMap<Int, Bitmap>()
@@ -75,7 +78,8 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
         val ids = IntArray(1); glGenBuffers(1, ids, 0); quad = ids[0]
         glBindBuffer(GL_ARRAY_BUFFER, quad); glBufferData(GL_ARRAY_BUFFER, 32, b, GL_STATIC_DRAW)
         textures.clear(); atlases.clear(); pool.clear(); poolW = 0
-        val mt = IntArray(1); glGetIntegerv(GL_MAX_TEXTURE_SIZE, mt, 0); maxTex = mt[0]
+        oversized?.third?.recycle(); oversized = null
+        val mt = IntArray(1); glGetIntegerv(GL_MAX_TEXTURE_SIZE, mt, 0); maxTex = mt[0].coerceAtLeast(1024)
     }
 
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) { w = width; h = height; glViewport(0, 0, w, h) }
@@ -90,16 +94,16 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
         glClear(GL_COLOR_BUFFER_BIT)
         if (f == null || s.width <= 1) return
         ensurePool()
-        draw(s, f.view, f.filter, null)
+        draw(s, f.view, f.filter, null, f.floating, f.floatingMatrix)
         f.loupe?.let { (r, m) ->
             val sc = intArrayOf(r.left.toInt(), (h - r.bottom).toInt(), r.width().toInt(), r.height().toInt())
             val k = scaleOf(m)
-            draw(s, m, k < 2f, sc)
+            draw(s, m, k < 2f, sc, f.floating, f.floatingMatrix)
         }
         evict()
     }
 
-    private fun draw(s: Stack, view: Matrix, filter: Boolean, scissor: IntArray?) {
+    private fun draw(s: Stack, view: Matrix, filter: Boolean, scissor: IntArray?, floating: Floating?, floatingMatrix: Matrix?) {
         // The output pass never samples the composite outside the document, so the layer passes
         // only need to cover the document's on-screen bounds (1 px margin for rounding).
         val doc = RectF(0f, 0f, s.width.toFloat(), s.height.toFloat()).also { view.mapRect(it) }
@@ -109,7 +113,7 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
         if (!visible) area.set(0, 0, 0, 0)
         glEnable(GL_SCISSOR_TEST); glScissor(area.left, area.top, area.width(), area.height())
         val m = docToNdc(view)
-        val result = composite(s, s.layers, 0, m, filter)
+        val result = composite(s, s.layers, 0, m, filter, floating, floatingMatrix)
         if (scissor != null) { glEnable(GL_SCISSOR_TEST); glScissor(scissor[0], scissor[1], scissor[2], scissor[3]) } else glDisable(GL_SCISSOR_TEST)
         // Output: linear premultiplied → over checkerboard → sRGB.
         glBindFramebuffer(GL_FRAMEBUFFER, 0)
@@ -130,11 +134,10 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
      * Runs under [draw]'s document-bounds scissor: pool buffers keep stale pixels outside the
      * document. A pass that samples neighbouring pixels (e.g. a GPU blur or drop shadow) must
      * widen or drop that scissor, or it will read those stale pixels. */
-    private fun composite(s: Stack, list: List<Layer>, depth: Int, m: FloatArray, filter: Boolean): Target {
+    private fun composite(s: Stack, list: List<Layer>, depth: Int, m: FloatArray, filter: Boolean, f: Floating?, fMatrix: Matrix?): Target {
         var acc = target(depth * 3); var other = target(depth * 3 + 1)
         val layerBuf = target(depth * 3 + 2)
         clear(acc)
-        val f = engine.floating
         val pv = engine.preview
         for (l in Stack.expandPassThrough(list)) {
             if (!l.visible || l.id == engine.hiddenLayerId || f?.wholeImage == true) continue
@@ -145,15 +148,15 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
                 // Fast path: premultiplied linear source-over straight into the accumulator.
                 glBindFramebuffer(GL_FRAMEBUFFER, acc.fbo)
                 glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
-                drawLayerContent(l, p, f, m, filter, l.opacity)
+                drawLayerContent(l, p, f, fMatrix, m, filter, l.opacity)
                 continue
             }
             // Render the layer (or group) into its own buffer, apply mask, then blend.
-            val content: Target = if (l.isGroup) composite(s, l.children!!, depth + 1, m, filter) else {
+            val content: Target = if (l.isGroup) composite(s, l.children!!, depth + 1, m, filter, f, fMatrix) else {
                 clear(layerBuf)
                 glBindFramebuffer(GL_FRAMEBUFFER, layerBuf.fbo)
                 glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
-                drawLayerContent(l, p, f, m, filter, 1f)
+                drawLayerContent(l, p, f, fMatrix, m, filter, 1f)
                 layerBuf
             }
             if (mask != null) {
@@ -161,9 +164,9 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
                 glEnable(GL_BLEND); glBlendFunc(GL_ZERO, GL_SRC_ALPHA)
                 glUseProgram(maskProg)
                 glUniform2f(glGetUniformLocation(maskProg, "uMaskSize"), s.width.toFloat(), s.height.toFloat())
-                if (f?.targetLayerId == l.id && f.liftedMask != null) {
+                if (f?.targetLayerId == l.id && f.liftedMask != null && fMatrix != null) {
                     val lifted = f.liftedMask
-                    val maskMatrix = multiply(m, mat3(lifted.matrix(f.matrix), flipY = false))
+                    val maskMatrix = multiply(m, mat3(lifted.matrix(fMatrix), flipY = false))
                     drawTiles(maskProg, lifted.tiles, maskMatrix, filter, 1f)
                 } else if (p != null && p.mask && p.scale != 1f) drawTiles(maskProg, p.tiles, m, filter, p.scale)
                 else drawTiles(maskProg, mask, m, filter, 1f)
@@ -179,10 +182,10 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
             fullQuad(blendProg)
             val t = acc; acc = other; other = t
         }
-        if (depth == 0 && f != null && f.targetLayerId == null) {
+        if (depth == 0 && f != null && fMatrix != null && f.targetLayerId == null) {
             glBindFramebuffer(GL_FRAMEBUFFER, acc.fbo)
             glEnable(GL_BLEND); glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA)
-            drawFloating(f, m, filter, 1f)
+            drawFloating(f, fMatrix, m, filter, 1f)
         }
         if (depth == 0) {
             // Visible saved channels and the quick mask: translucent color over unselected parts.
@@ -201,25 +204,24 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
         return acc
     }
 
-    private fun drawLayerContent(l: Layer, p: Preview?, f: Floating?, m: FloatArray, filter: Boolean, opacity: Float) {
+    private fun drawLayerContent(l: Layer, p: Preview?, f: Floating?, fMatrix: Matrix?, m: FloatArray, filter: Boolean, opacity: Float) {
         glUseProgram(tileProg)
         glUniform1f(glGetUniformLocation(tileProg, "uOpacity"), opacity)
-        val isFloatTarget = f != null && f.targetLayerId == l.id
+        val isFloatTarget = f != null && fMatrix != null && f.targetLayerId == l.id
         when {
             isFloatTarget -> f!!.remainder?.let { drawTiles(tileProg, it, m, filter, 1f) }
             p != null && !p.mask -> drawTiles(tileProg, p.tiles, m, filter, p.scale)
             else -> {
-                val px = io.github.nielstron.brushkin.engine.Compositor.displayPixels?.invoke(l) ?: l.pixels
+                val px = engine.displayPixels(l)
                 if (px.fill != 0 || !px.isEmpty()) drawTiles(tileProg, px, m, filter, 1f)
             }
         }
-        if (isFloatTarget) drawFloating(f!!, m, filter, opacity)
+        if (isFloatTarget) drawFloating(f!!, fMatrix!!, m, filter, opacity)
     }
 
-    private fun drawFloating(f: Floating, m: FloatArray, filter: Boolean, opacity: Float) {
+    private fun drawFloating(f: Floating, fm: Matrix, m: FloatArray, filter: Boolean, opacity: Float) {
         glUseProgram(tileProg)
         glUniform1f(glGetUniformLocation(tileProg, "uOpacity"), opacity)
-        val fm = Matrix(f.matrix)
         val mm = multiply(m, mat3(fm, flipY = false))
         glUniformMatrix3fv(glGetUniformLocation(tileProg, "uMatrix"), 1, false, mm, 0)
         glUniform4f(glGetUniformLocation(tileProg, "uRect"), 0f, 0f, f.bitmap.width.toFloat(), f.bitmap.height.toFloat())
@@ -261,16 +263,27 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
     // ------------------------------------------------------------------ GL helpers
 
     private fun bindBitmap(unit: Int, b: Bitmap, prog: Int, filter: Boolean) {
-        val gen = b.generationId
-        var t = textures[b]
+        val upload = if (b.width <= maxTex && b.height <= maxTex) b else {
+            val gen = b.generationId
+            val cached = oversized
+            if (cached != null && cached.first === b && cached.second == gen && !cached.third.isRecycled) cached.third else {
+                cached?.third?.recycle()
+                val k = maxTex.toFloat() / maxOf(b.width, b.height)
+                val s = Bitmap.createScaledBitmap(b, maxOf(1, (b.width * k).toInt()), maxOf(1, (b.height * k).toInt()), true)
+                oversized = Triple(b, gen, s)
+                s
+            }
+        }
+        val gen = upload.generationId
+        var t = textures[upload]
         glActiveTexture(GL_TEXTURE0 + unit)
         if (t == null) {
             val ids = IntArray(1); glGenTextures(1, ids, 0)
-            t = Tex(ids[0], gen - 1, 0); textures[b] = t
+            t = Tex(ids[0], gen - 1, 0); textures[upload] = t
         }
         glBindTexture(GL_TEXTURE_2D, t.id)
         if (t.gen != gen) {
-            GLUtils.texImage2D(GL_TEXTURE_2D, 0, b, 0)
+            GLUtils.texImage2D(GL_TEXTURE_2D, 0, upload, 0)
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE)
             glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE)
             t.gen = gen
@@ -315,11 +328,11 @@ class GlRenderer(private val engine: Engine) : GLSurfaceView.Renderer {
             val e = ai.next()
             if (frameNo - e.value.used > 32) { glDeleteTextures(1, intArrayOf(e.value.id), 0); ai.remove() }
         }
-        if (textures.size < 256) return
         val it = textures.entries.iterator()
         while (it.hasNext()) {
             val e = it.next()
-            if (frameNo - e.value.used > 120 || e.key.isRecycled) {
+            val maxIdle = if (e.key.width > TILE || e.key.height > TILE) 2L else 120L
+            if (e.key.isRecycled || frameNo - e.value.used > maxIdle) {
                 glDeleteTextures(1, intArrayOf(e.value.id), 0); it.remove()
             }
         }

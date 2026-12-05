@@ -42,26 +42,45 @@ class DepthBlurFilter(
             }
         }
         // Blend between a few blurred copies (keeping only two at a time) by each pixel's amount.
-        var maxAmount = 0f
-        for (a in amount) if (a > maxAmount) maxAmount = a
         val levels = floatArrayOf(0f, 0.08f, 0.2f, 0.4f, 0.7f, 1f)
+        val hasBand = BooleanArray(levels.size)
+        for (a in amount) {
+            if (a <= 0f) continue
+            for (li in 1 until levels.size) if (a <= levels[li]) { hasBand[li] = true; break }
+        }
         val out = src.copyOf()
-        var prev = src
-        var prevRadius = 0
+        var lastBoxR = 0
+        var lastBlur = src
+        fun levelAt(idx: Int): IntArray {
+            if (idx == 0) return src
+            val r = (radius * levels[idx]).roundToInt().coerceAtLeast(1)
+            val boxR = maxOf(1, r / 2)
+            if (boxR == lastBoxR) return lastBlur
+            lastBoxR = boxR
+            lastBlur = blurArgb(src, w, h, r)
+            return lastBlur
+        }
         for (li in 1 until levels.size) {
+            if (!hasBand[li]) continue
             val lo = levels[li - 1]; val hi = levels[li]
-            if (lo >= maxAmount) break
-            val r = (radius * hi).roundToInt().coerceAtLeast(1)
-            val cur = if (r == prevRadius) prev else blurArgb(src, w, h, r)
-            parallelRows(h) { y0, y1 ->
-                for (i in y0 * w until y1 * w) {
-                    val a = amount[i]
-                    if (a <= lo || a > hi) continue
-                    out[i] = lerpArgb(prev[i], cur[i], (((a - lo) / (hi - lo)) * 255).roundToInt())
+            val prev = levelAt(li - 1)
+            val cur = levelAt(li)
+            if (prev === cur) {
+                parallelRows(h) { y0, y1 ->
+                    for (i in y0 * w until y1 * w) {
+                        val a = amount[i]
+                        if (a > lo && a <= hi) out[i] = cur[i]
+                    }
+                }
+            } else {
+                parallelRows(h) { y0, y1 ->
+                    for (i in y0 * w until y1 * w) {
+                        val a = amount[i]
+                        if (a <= lo || a > hi) continue
+                        out[i] = lerpArgb(prev[i], cur[i], (((a - lo) / (hi - lo)) * 255).roundToInt())
+                    }
                 }
             }
-            prev = cur
-            prevRadius = r
         }
         return out
     }

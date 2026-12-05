@@ -93,7 +93,8 @@ class VignetteFilter(private val radius: Float, private val softness: Float, pri
 // ---------------------------------------------------------------------------- blur
 
 class MotionBlurFilter(length: Float, angle: Float) : Filter by GeglFilter("Motion Blur", "gegl:motion-blur-linear",
-    mapOf("length" to length.toDouble(), "angle" to angle.toDouble()), setOf("length"))
+    mapOf("length" to length.toDouble(), "angle" to angle.toDouble()), setOf("length"),
+    mapOf("length" to (0.0..1000.0)))
 
 /** GEGL edge-preserving noise reduction, as used by GIMP. */
 class NoiseReductionFilter(strength: Int) : Filter by GeglFilter("Noise Reduction", "gegl:noise-reduction",
@@ -105,7 +106,8 @@ class NoiseReductionFilter(strength: Int) : Filter by GeglFilter("Noise Reductio
 class ColorToAlphaFilter(color: Int) : Filter by GeglFilter("Color to Alpha", "gegl:color-to-alpha", mapOf("color" to color.toDouble()))
 
 class ShadowsHighlightsFilter(shadows: Float, highlights: Float, radius: Float) : Filter by GeglFilter("Shadows-Highlights", "gegl:shadows-highlights",
-    mapOf("shadows" to shadows * 100.0, "highlights" to highlights * -100.0, "radius" to radius.toDouble()), setOf("radius"))
+    mapOf("shadows" to shadows * 100.0, "highlights" to highlights * -100.0, "radius" to radius.toDouble()), setOf("radius"),
+    mapOf("radius" to (0.1..1500.0)))
 
 class ExposureFilter(stops: Float, black: Float) : Filter by GeglFilter("Exposure", "gegl:exposure",
     mapOf("exposure" to stops.toDouble(), "black-level" to black.toDouble()))
@@ -172,7 +174,8 @@ class AutoLevelsFilter(override val name: String, private val perChannel: Boolea
         val joint = bs.minOf { it.first } to bs.maxOf { it.second }
         val luts = (0..2).map { ch ->
             val (lo, hi) = if (perChannel) bs[ch] else joint
-            IntArray(256) { (((it - lo).toFloat() / max(1, hi - lo)) * 255).roundToInt().coerceIn(0, 255) }
+            if (hi <= lo) LutFilter.ID
+            else IntArray(256) { (((it - lo).toFloat() / (hi - lo)) * 255).roundToInt().coerceIn(0, 255) }
         }
         return LutFilter(name, LutFilter.ID, luts[0], luts[1], luts[2]).apply(src, w, h)
     }

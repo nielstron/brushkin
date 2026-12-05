@@ -298,10 +298,14 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         val s = settings
         viewModelScope.launch(Dispatchers.IO) {
             val d = s.size.roundToInt().coerceIn(8, 512)
-            val tip = io.github.nielstron.brushkin.engine.TipCache.get(d.toFloat(), s, false)
+            val tip = io.github.nielstron.brushkin.engine.TipCache.get(d.toFloat(), s.copy(tipImage = null), false)
             val scaled = android.graphics.Bitmap.createScaledBitmap(tip, d, d, true)
             val mask = ByteArray(d * d).also { val buf = java.nio.ByteBuffer.allocate(scaled.rowBytes * d); scaled.copyPixelsToBuffer(buf); for (y in 0 until d) System.arraycopy(buf.array(), y * scaled.rowBytes, it, y * d, d) }
-            val name = "Generated ${resources.brushes.value.size + 1}"
+            if (scaled !== tip) scaled.recycle()
+            val existing = resources.brushes.value.mapTo(HashSet()) { it.name }
+            var n = resources.brushes.value.size + 1
+            while ("Generated $n" in existing) n++
+            val name = "Generated $n"
             val b = resources.saveBrush(name, mask, d, d)
             withContext(Dispatchers.Main) { settings = settings.copy(tipImage = b.name, spacing = s.spacing); messages.tryEmit("Saved “$name”") }
         }
@@ -311,22 +315,51 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     fun selectionToResource(brush: Boolean) {
         viewModelScope.launch {
             val (bmp, _) = engine.copyRegion() ?: run { messages.tryEmit("Nothing to use"); return@launch }
-            val name = (if (brush) "Brush " else "Pattern ") + (if (brush) resources.brushes.value.size + 1 else resources.patterns.value.size + 1)
-            withContext(Dispatchers.IO) {
+            val name = withContext(Dispatchers.IO) {
                 if (brush) {
+                    val existing = resources.brushes.value.mapTo(HashSet()) { it.name }
+                    var n = resources.brushes.value.size + 1
+                    while ("Brush $n" in existing) n++
+                    val nm = "Brush $n"
                     // Dark, opaque pixels paint (like GIMP brushes made from images).
                     val w = bmp.width; val h = bmp.height
                     val px = IntArray(w * h); bmp.getPixels(px, 0, w, 0, 0, w, h)
+                    bmp.recycle()
                     val mask = ByteArray(w * h) { i -> val c = px[i]; val l = (Color.red(c) * 30 + Color.green(c) * 59 + Color.blue(c) * 11) / 100; ((255 - l) * Color.alpha(c) / 255).toByte() }
-                    val b = resources.saveBrush(name, mask, w, h)
+                    val b = resources.saveBrush(nm, mask, w, h)
                     withContext(Dispatchers.Main) { settings = settings.copy(tipImage = b.name, spacing = b.spacing) }
+                    nm
                 } else {
-                    val p = resources.savePattern(name, bmp)
+                    val existing = resources.patterns.value.mapTo(HashSet()) { it.name }
+                    var n = resources.patterns.value.size + 1
+                    while ("Pattern $n" in existing) n++
+                    val nm = "Pattern $n"
+                    val p = resources.savePattern(nm, bmp)
                     withContext(Dispatchers.Main) { pattern = p; fillWithPattern = true }
+                    nm
                 }
             }
             messages.tryEmit("Created $name")
         }
+    }
+
+    fun saveGradientAsync(g: io.github.nielstron.brushkin.engine.GradientRes, replace: io.github.nielstron.brushkin.engine.GradientRes?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = resources.saveGradient(g, replace)
+            withContext(Dispatchers.Main) { gradient = saved }
+        }
+    }
+
+    fun savePaletteAsync(p: io.github.nielstron.brushkin.engine.PaletteRes, replace: io.github.nielstron.brushkin.engine.PaletteRes?) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = resources.savePalette(p, replace)
+            withContext(Dispatchers.Main) { palette = saved }
+        }
+    }
+
+    fun deleteResourceAsync(file: File?) {
+        if (file == null) return
+        viewModelScope.launch(Dispatchers.IO) { resources.delete(file) }
     }
 
     /** Settings for the current paint tool (Erase chip maps a brush to the eraser). */
@@ -489,9 +522,11 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     private fun textHit(t: io.github.nielstron.brushkin.engine.TextSpec, x: Float, y: Float): Boolean {
         if (t.path != null) return false
         val box = t.renderBox()
+        val bw = box.width.toFloat(); val bh = box.height.toFloat()
+        box.recycle()
         val inv = android.graphics.Matrix(); t.matrix().invert(inv)
         val p = floatArrayOf(x, y); inv.mapPoints(p)
-        return p[0] in 0f..box.width.toFloat() && p[1] in 0f..box.height.toFloat()
+        return p[0] in 0f..bw && p[1] in 0f..bh
     }
 
     fun updateTextEdit(spec: io.github.nielstron.brushkin.engine.TextSpec) { textEdit = textEdit?.let { TextEdit(it.layerId, spec) } }
@@ -581,15 +616,19 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     }
 
     fun strokePath() {
-        val pts = path.sample()
-        if (pts.size < 2) { messages.tryEmit("Add at least two points"); return }
+        if (path.anchors.size < 2) { messages.tryEmit("Add at least two points"); return }
+        val copy = PathEdit().also { it.anchors.addAll(path.anchors); it.closed = path.closed }
         val brush = lastPaintTool
         val s = brushSettings.value[brush] ?: BrushSettings()
-        val first = pts.first()
-        beginPaintStroke(PointF(first.x, first.y), brush.paint ?: PaintTool.BRUSH,
-            s.copy(smoothing = 0f, pressureSize = false, pressureOpacity = false), brush)
-        pts.chunked(256).forEach { engine.strokeAdd(it) }
-        engine.strokeEnd()
+        viewModelScope.launch {
+            val pts = withContext(Dispatchers.Default) { copy.sample() }
+            if (pts.size < 2) { messages.tryEmit("Add at least two points"); return@launch }
+            val first = pts.first()
+            beginPaintStroke(PointF(first.x, first.y), brush.paint ?: PaintTool.BRUSH,
+                s.copy(smoothing = 0f, pressureSize = false, pressureOpacity = false), brush)
+            pts.chunked(256).forEach { engine.strokeAdd(it) }
+            engine.strokeEnd()
+        }
     }
 
     /** The canvas on screen, while there is one (its zoom and position are kept per tab). */
@@ -600,10 +639,15 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         override fun status(label: String?) { importStatus = label }
         override fun message(text: String) { messages.tryEmit(text) }
         override fun leaving(tab: DocumentTab?) {
+            if (dialog?.startsWith("filter:") == true || dialog == "depth-of-field") {
+                dialog = null; dofOpen = false; dofFocus = null; filterPicking = null; filterPoint = null
+                engine.filterCancel()
+            }
             placingFromHand = false
             finishText()
+            placePending()
             // Like switching tools: an unapplied transform is discarded.
-            if (editingTool.liftsLayer) engine.cancelFloating()
+            if (engine.floating?.isTransform == true) engine.cancelFloating()
             tab?.edit = TabEdit(cloneSource, cloneOffset, perspPlane, perspOffset, path.anchors.toList(), path.closed,
                 canvas?.view?.saveView(), lastLineEnd)
         }
@@ -625,6 +669,8 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         }
     })
 
+    private val effectSkipped: (String) -> Unit = { messages.tryEmit(it) }
+
     init {
         engine.onMessage = { messages.tryEmit(it) }
         if (liveTour != null) {
@@ -640,8 +686,8 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
                     io.github.nielstron.brushkin.engine.TextSpec.MEME_FONT to android.graphics.Typeface.createFromAsset(app.assets, "fonts/Anton-Regular.ttf"))
             }
             tabs.historyDir = java.io.File(app.noBackupFilesDir, "history")
-            io.github.nielstron.brushkin.engine.Effects.factory = { buildEffect(it) }
-            io.github.nielstron.brushkin.engine.Effects.onSkipped = { messages.tryEmit(it) }
+            io.github.nielstron.brushkin.engine.Effects.factory = ::buildEffect
+            io.github.nielstron.brushkin.engine.Effects.onSkipped = effectSkipped
             viewModelScope.launch(Dispatchers.IO) { resources.load() }
             // Posted, not immediate: the clipboard property is declared further down.
             viewModelScope.launch(Dispatchers.Main) { clipboardManager.addPrimaryClipChangedListener(clipListener) }
@@ -722,13 +768,20 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     private var objLogits: FloatArray? = null
     private var objSession = 0L
     private var objMode = SelectMode.REPLACE
+    private var objCachedBitmap: android.graphics.Bitmap? = null
+    private var objCachedVersion = -1L
+    private var objCachedFullW = 0
+    private var objCachedFullH = 0
     /** Sticker tool: the loop drawn around the object (doc px, x/y pairs); the cutout stays within it. */
     private var objLoop: FloatArray? = null
     /** How far the cutout may reach beyond the loop: a finger's loop cuts corners. */
     private val loopMargin get() = 0.03f * maxOf(engine.info.value.width, engine.info.value.height)
 
     /** Starts over: the next tap selects a new object. */
-    fun objectNew() { objPoints.clear(); objBox = null; objLogits = null; objSession = 0; objSubtract = false; objLoop = null }
+    fun objectNew() {
+        objPoints.clear(); objBox = null; objLogits = null; objSession = 0; objSubtract = false; objLoop = null
+        objCachedBitmap = null; objCachedVersion = -1L
+    }
 
     /** The Object, Remove Object and Sticker tools replace the selection; only Object combines with it. */
     private val objectMode get() = if (tool == Tool.OBJECT_SELECT) selectMode else SelectMode.REPLACE
@@ -770,14 +823,29 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         mlBusy = when { refining -> "Refining"; loop != null || box == null -> "Finding the object"; else -> "Finding the foreground" }
         mlJob = viewModelScope.launch {
             try {
-                val full = engine.flattened(Color.WHITE)
-                val small = withContext(Dispatchers.Default) {
-                    // ≤1024 px (the model's input size), dimensions rounded to multiples of 16.
-                    val k = minOf(1f, 1024f / maxOf(full.width, full.height))
-                    fun r16(v: Float) = ((v / 16f).roundToInt() * 16).coerceAtLeast(16)
-                    android.graphics.Bitmap.createScaledBitmap(full, r16(full.width * k), r16(full.height * k), true)
+                val curVer = engine.info.value.version
+                val cached = objCachedBitmap?.takeIf { refining && curVer == objCachedVersion && objCachedFullW > 0 && objCachedFullH > 0 }
+                val small: android.graphics.Bitmap
+                val fullW: Int
+                val fullH: Int
+                if (cached != null) {
+                    small = cached; fullW = objCachedFullW; fullH = objCachedFullH
+                } else {
+                    val full = engine.flattened(Color.WHITE)
+                    fullW = full.width; fullH = full.height
+                    small = withContext(Dispatchers.Default) {
+                        // ≤1024 px (the model's input size), dimensions rounded to multiples of 16.
+                        val k = minOf(1f, 1024f / maxOf(fullW, fullH))
+                        fun r16(v: Float) = ((v / 16f).roundToInt() * 16).coerceAtLeast(16)
+                        android.graphics.Bitmap.createScaledBitmap(full, r16(fullW * k), r16(fullH * k), true)
+                    }
+                    if (small !== full) full.recycle()
+                    if (session == objSession) {
+                        objCachedBitmap = small; objCachedVersion = engine.info.value.version
+                        objCachedFullW = fullW; objCachedFullH = fullH
+                    }
                 }
-                val kx = small.width / full.width.toFloat(); val ky = small.height / full.height.toFloat()
+                val kx = small.width / fullW.toFloat(); val ky = small.height / fullH.toFloat()
                 val sp = pts.map { io.github.nielstron.brushkin.ml.ObjectSelect.Point(it.x * kx, it.y * ky, it.positive) }
                 val sb = box?.let { android.graphics.RectF(it.left * kx, it.top * ky, it.right * kx, it.bottom * ky) }
                 val r = objects.select(small, sp, sb, prev, smooth = smooth)
@@ -919,7 +987,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         mlJob = viewModelScope.launch {
             try {
                 val src = engine.flattened(Color.WHITE)
-                val d = images.depth(src)
+                val d = try { images.depth(src) } finally { src.recycle() }
                 depthMap = DepthMap(d, io.github.nielstron.brushkin.ml.ImageModels.DEPTH_SIDE)
                 val i = engine.info.value
                 // Start focused on the nearest thing in the middle of the image.
@@ -950,19 +1018,23 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         viewModelScope.launch {
             val (bmp, rect, size) = engine.copyRegion(merged) ?: run { messages.tryEmit("Nothing to copy"); return@launch }
             if (cut) engine.clearSelection("Cut")
-            runCatching {
-                val app = getApplication<Application>()
-                val uri = withContext(Dispatchers.IO) {
-                    val dir = File(app.cacheDir, "share").apply { mkdirs() }
-                    dir.listFiles { f -> f.name.startsWith("clip-") }?.forEach { it.delete() }
-                    val f = File(dir, "clip-${System.currentTimeMillis()}.png")
-                    f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
-                    androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.files", f)
-                }
-                clipboardManager.setPrimaryClip(android.content.ClipData.newUri(app.contentResolver, "Brushkin image", uri))
-                lastCopy = Triple(uri, rect, size)
-                clipHasImage = true
-            }.onFailure { messages.tryEmit("Couldn't copy: ${it.message}") }
+            try {
+                runCatching {
+                    val app = getApplication<Application>()
+                    val uri = withContext(Dispatchers.IO) {
+                        val dir = File(app.cacheDir, "share").apply { mkdirs() }
+                        dir.listFiles { f -> f.name.startsWith("clip-") }?.forEach { it.delete() }
+                        val f = File(dir, "clip-${System.currentTimeMillis()}.png")
+                        f.outputStream().use { bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+                        androidx.core.content.FileProvider.getUriForFile(app, "${app.packageName}.files", f)
+                    }
+                    clipboardManager.setPrimaryClip(android.content.ClipData.newUri(app.contentResolver, "Brushkin image", uri))
+                    lastCopy = Triple(uri, rect, size)
+                    clipHasImage = true
+                }.onFailure { messages.tryEmit("Couldn't copy: ${it.message}") }
+            } finally {
+                bmp.recycle()
+            }
             // Android 13+ confirms clipboard copies itself.
             if (android.os.Build.VERSION.SDK_INT < 33) messages.tryEmit(if (cut) "Cut" else "Copied")
         }
@@ -975,6 +1047,27 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         return uri
     }
 
+    private fun openClipboardBytes(uri: android.net.Uri): ByteArray {
+        val app = getApplication<Application>()
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: throw java.io.FileNotFoundException(uri.toString())
+            val canonical = runCatching { File(path).canonicalPath }.getOrNull() ?: throw SecurityException("Invalid file URI")
+            val dataDir = runCatching { File(app.applicationInfo.dataDir).canonicalPath }.getOrDefault(app.applicationInfo.dataDir)
+            if (canonical == dataDir || canonical.startsWith("$dataDir${File.separator}")) {
+                throw SecurityException("Cannot access internal app files")
+            }
+        }
+        val resolver = app.contentResolver
+        // Virtual clipboard items can expose pixels only via a typed image stream.
+        val stream = try {
+            resolver.openInputStream(uri) ?: throw java.io.FileNotFoundException(uri.toString())
+        } catch (e: java.io.FileNotFoundException) {
+            if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT) throw e
+            resolver.openTypedAssetFileDescriptor(uri, "image/*", null)?.createInputStream() ?: throw e
+        }
+        return stream.use { it.readBytes() }
+    }
+
     /** Opens the image on the system clipboard as a document of its own. */
     fun pasteAsNewTab() {
         if (importStatus != null) return
@@ -982,9 +1075,8 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         importStatus = "Opening image"
         viewModelScope.launch {
             try {
-                val resolver = getApplication<Application>().contentResolver
                 val result = withContext(Dispatchers.IO) {
-                    resolver.openInputStream(uri)!!.use { io.github.nielstron.brushkin.export.ImageImport.open(it.readBytes(), "Pasted image") }
+                    io.github.nielstron.brushkin.export.ImageImport.open(openClipboardBytes(uri), "Pasted image")
                 }
                 if (result.originalWidth != result.stack.width || result.originalHeight != result.stack.height)
                     messages.tryEmit("Scaled from ${result.originalWidth}×${result.originalHeight} to ${result.stack.width}×${result.stack.height} to fit in memory")
@@ -1009,16 +1101,8 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         importStatus = "Pasting image"
         viewModelScope.launch {
             try {
-                val resolver = getApplication<Application>().contentResolver
                 val result = withContext(Dispatchers.IO) {
-                    // Virtual clipboard items can expose pixels only via a typed image stream.
-                    val stream = try {
-                        resolver.openInputStream(uri) ?: throw java.io.FileNotFoundException(uri.toString())
-                    } catch (e: java.io.FileNotFoundException) {
-                        if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT) throw e
-                        resolver.openTypedAssetFileDescriptor(uri, "image/*", null)?.createInputStream() ?: throw e
-                    }
-                    stream.use { io.github.nielstron.brushkin.export.ImageImport.firstFrame(it.readBytes()) }
+                    io.github.nielstron.brushkin.export.ImageImport.firstFrame(openClipboardBytes(uri))
                 }
                 // Back in place in an image the size of the one it was copied from (usually that one);
                 // in any other image that place means nothing, so it's centered, as inserts are.
@@ -1057,8 +1141,12 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     private var backgroundSave: kotlinx.coroutines.Job? = null
     /** Android may end the app once it's off screen. */
     fun saveForBackground() {
-        if (startupLoading || backgroundSave?.isActive == true) return
-        backgroundSave = outliving.launch { tabs.autosave() }
+        if (startupLoading) return
+        val prev = backgroundSave
+        backgroundSave = outliving.launch {
+            prev?.join()
+            tabs.autosave()
+        }
     }
 
     // Favorite tools (shown in the toolbar strip and first in the tool list) and how often each tool
@@ -1118,7 +1206,9 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         if (whole == transformWhole) return
         transformWhole = whole
         if (tool.liftsLayer && tool != Tool.WARP && tool != Tool.CAGE) {
-            engine.cancelFloating(); handles.clear()
+            placePending()
+            if (engine.floating?.isTransform == true) engine.cancelFloating()
+            handles.clear()
             if (tool.confirmTransform) engine.liftActive(whole)
         }
     }
@@ -1154,7 +1244,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
 
     private fun prepareEditingTool(t: Tool) {
         // Leaving a transform tool discards an unapplied transform (like GIMP).
-        if (editingTool.liftsLayer && t != editingTool) engine.cancelFloating()
+        if (editingTool.liftsLayer && t != editingTool && engine.floating?.isTransform == true) engine.cancelFloating()
         if (t != editingTool) { altEffect = false; objectNew() }
         editingTool = t
         if (t.paint != null) lastPaintTool = t
@@ -1209,6 +1299,10 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     private val clipListener = android.content.ClipboardManager.OnPrimaryClipChangedListener { refreshClipboard() }
 
     override fun onCleared() {
+        if (io.github.nielstron.brushkin.engine.Effects.onSkipped === effectSkipped) {
+            io.github.nielstron.brushkin.engine.Effects.onSkipped = null
+        }
+        objCachedBitmap = null
         runCatching { clipboardManager.removePrimaryClipChangedListener(clipListener) }
         practiceStore.clear()
         objects.close(); images.close()

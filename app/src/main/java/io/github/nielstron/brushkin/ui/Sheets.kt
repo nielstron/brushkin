@@ -134,6 +134,7 @@ fun Sheets(vm: EditorViewModel, info: DocInfo, files: FileActions?, onDismissTou
 
 /** Tools per section shown before "Show all": two rows. */
 private const val TOOLS_SHOWN = 8
+private val WHITESPACE_REGEX = Regex("\\s+")
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -141,7 +142,7 @@ private fun ToolsSheet(vm: EditorViewModel, onReportBug: (() -> Unit)?) {
     val expanded = remember { mutableStateListOf<ToolGroup>() }
     val assigned = vm.dockTools[vm.toolPickerSlot]
     var query by rememberSaveable { mutableStateOf("") }
-    val words = remember(query) { query.trim().split(Regex("\\s+")).filter { it.isNotEmpty() } }
+    val words = remember(query) { query.trim().split(WHITESPACE_REGEX).filter { it.isNotEmpty() } }
     fun matches(label: String, details: String = ""): Boolean {
         val searchable = "$label $details ${KEYWORDS[label].orEmpty()}"
         return words.all { searchable.contains(it, ignoreCase = true) }
@@ -935,14 +936,13 @@ private fun PatternPicker(vm: EditorViewModel) {
     Toggle("Fill with pattern", vm.fillWithPattern) { vm.fillWithPattern = it; if (it && vm.pattern == null) vm.pattern = list.firstOrNull() }
     if (vm.fillWithPattern) Row(Modifier.horizontalScroll(rememberScrollState()).padding(vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
         for (p in list) {
-            val img = remember(p) { p.bitmap.asImageBitmap() }
+            val brush = remember(p) {
+                val img = p.bitmap.asImageBitmap()
+                androidx.compose.ui.graphics.ShaderBrush(androidx.compose.ui.graphics.ImageShader(img, androidx.compose.ui.graphics.TileMode.Repeated, androidx.compose.ui.graphics.TileMode.Repeated))
+            }
             Box(
                 Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).border(2.dp, if (vm.pattern === p) Ui.accent else Ui.border, RoundedCornerShape(10.dp)).clickable { vm.pattern = p }
-                    .drawBehind {
-                        // Tile the pattern across the swatch.
-                        var y = 0f
-                        while (y < size.height) { var x = 0f; while (x < size.width) { drawImage(img, Offset(x, y)); x += img.width.coerceAtLeast(1) }; y += img.height.coerceAtLeast(1) }
-                    },
+                    .drawBehind { drawRect(brush) },
             )
         }
         Chip("From selection", false) { vm.selectionToResource(brush = false) }
@@ -962,7 +962,10 @@ private fun PaletteSection(vm: EditorViewModel, color: Int, onPick: (Int) -> Uni
         Chip("Default", current == null) { vm.palette = null }
         for (p in palettes) Chip(p.name, current === p) { vm.palette = p }
         Chip("New", false) {
-            vm.palette = vm.resources.savePalette(io.github.nielstron.brushkin.engine.PaletteRes("Palette ${palettes.size + 1}", listOf(color)))
+            val existing = palettes.mapTo(HashSet()) { it.name }
+            var n = palettes.size + 1
+            while ("Palette $n" in existing) n++
+            vm.savePaletteAsync(io.github.nielstron.brushkin.engine.PaletteRes("Palette $n", listOf(color)), null)
         }
         Chip("Import…", false) { vm.dialog = "import" }
     }
@@ -971,12 +974,12 @@ private fun PaletteSection(vm: EditorViewModel, color: Int, onPick: (Int) -> Uni
         for ((i, c) in colors.withIndex()) Box(
             Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Color(c)).border(1.dp, Color.White.copy(alpha = 0.1f), RoundedCornerShape(10.dp))
                 .combinedClickable(onClick = { onPick(c) }, onLongClick = {
-                    if (current != null) vm.palette = vm.resources.savePalette(io.github.nielstron.brushkin.engine.PaletteRes(current.name, current.colors.filterIndexed { k, _ -> k != i }), current)
+                    if (current != null) vm.savePaletteAsync(io.github.nielstron.brushkin.engine.PaletteRes(current.name, current.colors.filterIndexed { k, _ -> k != i }), current)
                 })
         )
         if (current != null) Box(
             Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).border(1.dp, Ui.border, RoundedCornerShape(10.dp))
-                .clickable { vm.palette = vm.resources.savePalette(io.github.nielstron.brushkin.engine.PaletteRes(current.name, current.colors + color), current) },
+                .clickable { vm.savePaletteAsync(io.github.nielstron.brushkin.engine.PaletteRes(current.name, current.colors + color), current) },
             contentAlignment = Alignment.Center,
         ) { Icon(Icons.Rounded.Add, "Add", tint = Ui.text) }
     }

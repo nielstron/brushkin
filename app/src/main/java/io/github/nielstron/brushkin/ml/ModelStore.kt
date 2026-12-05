@@ -27,8 +27,9 @@ class ModelUnavailable(msg: String) : Exception(msg)
  * (tools/export_*.py reproduce the files), and kept in the cache directory, so clearing the app's
  * cache frees the space.
  */
-class ModelStore(private val context: Context) {
-    private val root = File(context.cacheDir, "models")
+class ModelStore(context: Context) {
+    private val appContext = context.applicationContext ?: context
+    private val root = File(appContext.cacheDir, "models")
 
     // Folder per release, e.g. cache/models/mobilesam-2 (where earlier versions kept that model).
     fun file(m: ModelFile) = File(File(root, m.release.removePrefix("models-")), m.name)
@@ -53,7 +54,9 @@ class ModelStore(private val context: Context) {
                 // Follow GitHub's redirect to its download host (HttpURLConnection won't switch hosts).
                 var hops = 0
                 while (true) {
-                    val c = (url.openConnection() as HttpURLConnection).apply { instanceFollowRedirects = false; connectTimeout = 15_000; readTimeout = 30_000 }
+                    if (url.protocol != "https") throw ModelUnavailable("Unsupported download protocol")
+                    val c = (url.openConnection() as? HttpURLConnection ?: throw ModelUnavailable("Invalid download connection"))
+                        .apply { instanceFollowRedirects = false; connectTimeout = 15_000; readTimeout = 30_000 }
                     conn = c
                     if (c.responseCode in 300..399) {
                         val loc = c.getHeaderField("Location")
@@ -77,7 +80,7 @@ class ModelStore(private val context: Context) {
                         }
                     }
                 }
-                val hex = md.digest().joinToString("") { "%02x".format(it) }
+                val hex = md.digest().toHexString()
                 if (hex != m.sha256) throw ModelUnavailable("The downloaded model is corrupt; try again")
                 if (target.exists()) target.delete()
                 if (!part.renameTo(target)) throw ModelUnavailable("Could not save the downloaded model")
@@ -94,7 +97,7 @@ class ModelStore(private val context: Context) {
     // ------------------------------------------------------------------ running
 
     private var env: Environment? = null
-    @Synchronized fun env(): Environment = env ?: Environment.create(context).also { env = it }
+    @Synchronized fun env(): Environment = env ?: Environment.create(appContext).also { env = it }
 
     /** Whether this device has a GPU LiteRT can use. */
     val hasGpu: Boolean by lazy { runCatching<Boolean> { env().getAvailableAccelerators().contains(Accelerator.GPU) }.getOrDefault(false) }

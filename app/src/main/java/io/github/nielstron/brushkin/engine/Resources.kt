@@ -216,7 +216,7 @@ object GimpFormats {
 
     fun writeGpl(p: PaletteRes): String = buildString {
         append("GIMP Palette\nName: ${p.name}\nColumns: 8\n#\n")
-        for (c in p.colors) append("%3d %3d %3d\t#%06X\n".format(Color.red(c), Color.green(c), Color.blue(c), c and 0xFFFFFF))
+        for (c in p.colors) append("%3d %3d %3d\t#%06X\n".format(java.util.Locale.ROOT, Color.red(c), Color.green(c), Color.blue(c), c and 0xFFFFFF))
     }
 
     /**
@@ -273,25 +273,34 @@ class ResourceStore(private val dir: File) {
     /** Brushes looked up by name from the paint engine. */
     val brushByName = ConcurrentHashMap<String, ImageBrush>()
 
-    fun load() {
+    @Synchronized fun load() {
         dir.mkdirs()
+        brushByName.clear()
+        brushes.value = emptyList()
+        gradients.value = listOf(GradientRes.FG_BG, GradientRes.FG_TRANSPARENT)
+        palettes.value = emptyList()
+        patterns.value = emptyList()
+        mypaint.value = BUILTIN_MYPAINT.map { (n, json) -> GimpFormats.readMyb(json, n) }
         dir.listFiles()?.sortedBy { it.name }?.forEach { f -> runCatching { add(f.name, f.readBytes(), f.name) } }
-        if (mypaint.value.isEmpty()) for ((n, json) in BUILTIN_MYPAINT) mypaint.value = mypaint.value + GimpFormats.readMyb(json, n)
     }
 
     /** Parses a resource by extension; returns what kind it was. Throws on unknown/invalid files. */
-    fun import(fileName: String, bytes: ByteArray): String {
+    @Synchronized fun import(fileName: String, bytes: ByteArray): String {
+        dir.mkdirs()
         val safe = fileName.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "resource" }
+        val dot = safe.lastIndexOf('.')
+        val stem = if (dot > 0) safe.substring(0, dot) else safe
+        val ext = if (dot > 0) safe.substring(dot) else ""
         var target = File(dir, safe); var k = 2
-        while (target.exists()) target = File(dir, safe.substringBeforeLast('.') + " $k." + safe.substringAfterLast('.')).also { k++ }
+        while (target.exists()) target = File(dir, "$stem $k$ext").also { k++ }
         val kind = add(target.name, bytes, target.name)
-        dir.mkdirs(); target.writeBytes(bytes)
+        target.writeBytes(bytes)
         return kind
     }
 
     private fun add(fileName: String, bytes: ByteArray, file: String): String {
         val base = fileName.substringBeforeLast('.')
-        return when (fileName.substringAfterLast('.').lowercase()) {
+        return when (fileName.substringAfterLast('.', "").lowercase()) {
             "gbr" -> GimpFormats.readGbr(bytes, base).let { ImageBrush(it.name, it.frames, it.spacing, file) }.also { addBrush(it) }.let { "brush" }
             "gih" -> GimpFormats.readGih(bytes, base).let { ImageBrush(it.name, it.frames, it.spacing, file) }.also { addBrush(it) }.let { "brush" }
             "ggr" -> GimpFormats.readGgr(String(bytes), base).let { GradientRes(it.name, it.segments, file) }.also { gradients.value = gradients.value + it }.let { "gradient" }
@@ -302,10 +311,15 @@ class ResourceStore(private val dir: File) {
         }
     }
 
-    private fun addBrush(b: ImageBrush) { brushByName[b.name] = b; brushes.value = brushes.value.filter { it.name != b.name } + b }
+    private fun addBrush(b: ImageBrush) {
+        brushes.value.forEach { old -> if (old.name == b.name && old.file != null && old.file != b.file) File(dir, old.file).delete() }
+        brushByName[b.name] = b
+        brushes.value = brushes.value.filter { it.name != b.name } + b
+    }
 
     /** Saves (or replaces) a user palette. */
-    fun savePalette(p: PaletteRes, replacing: PaletteRes? = null): PaletteRes {
+    @Synchronized fun savePalette(p: PaletteRes, replacing: PaletteRes? = null): PaletteRes {
+        dir.mkdirs()
         val file = replacing?.file ?: uniqueFile(p.name, "gpl")
         File(dir, file).writeText(GimpFormats.writeGpl(p))
         val saved = PaletteRes(p.name, p.colors, file)
@@ -313,7 +327,8 @@ class ResourceStore(private val dir: File) {
         return saved
     }
 
-    fun saveGradient(g: GradientRes, replacing: GradientRes? = null): GradientRes {
+    @Synchronized fun saveGradient(g: GradientRes, replacing: GradientRes? = null): GradientRes {
+        dir.mkdirs()
         val file = replacing?.file ?: uniqueFile(g.name, "ggr")
         File(dir, file).writeText(GimpFormats.writeGgr(g))
         val saved = GradientRes(g.name, g.segments, file)
@@ -323,21 +338,24 @@ class ResourceStore(private val dir: File) {
         return saved
     }
 
-    fun saveBrush(name: String, mask: ByteArray, w: Int, h: Int): ImageBrush {
+    @Synchronized fun saveBrush(name: String, mask: ByteArray, w: Int, h: Int): ImageBrush {
+        dir.mkdirs()
         val file = uniqueFile(name, "gbr")
         val bytes = GimpFormats.writeGbr(name, mask, w, h)
         File(dir, file).writeBytes(bytes)
         return GimpFormats.readGbr(bytes, name).let { ImageBrush(it.name, it.frames, it.spacing, file) }.also { addBrush(it) }
     }
 
-    fun savePattern(name: String, bmp: Bitmap): PatternRes {
+    @Synchronized fun savePattern(name: String, bmp: Bitmap): PatternRes {
+        dir.mkdirs()
         val file = uniqueFile(name, "pat")
         File(dir, file).writeBytes(GimpFormats.writePat(name, bmp))
         return PatternRes(name, bmp, file).also { patterns.value = patterns.value + it }
     }
 
     /** Replaces a pattern's pixels and/or name (its file is rewritten). */
-    fun updatePattern(old: PatternRes, name: String, bmp: Bitmap): PatternRes {
+    @Synchronized fun updatePattern(old: PatternRes, name: String, bmp: Bitmap): PatternRes {
+        dir.mkdirs()
         old.file?.let { File(dir, it).delete() }
         val file = uniqueFile(name, "pat")
         File(dir, file).writeBytes(GimpFormats.writePat(name, bmp))
@@ -346,7 +364,7 @@ class ResourceStore(private val dir: File) {
         return p
     }
 
-    fun delete(file: String?) {
+    @Synchronized fun delete(file: String?) {
         if (file == null) return
         File(dir, file).delete()
         brushes.value.firstOrNull { it.file == file }?.let { b -> brushByName.remove(b.name) }
@@ -354,7 +372,7 @@ class ResourceStore(private val dir: File) {
         gradients.value = gradients.value.filter { it.file != file || it.file == null }
         palettes.value = palettes.value.filter { it.file != file }
         patterns.value = patterns.value.filter { it.file != file }
-        mypaint.value = mypaint.value.filter { it.file != file }
+        mypaint.value = mypaint.value.filter { it.file != file || it.file == null }
     }
 
     private fun uniqueFile(name: String, ext: String): String {

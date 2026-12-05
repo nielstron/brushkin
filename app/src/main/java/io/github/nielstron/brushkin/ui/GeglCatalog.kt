@@ -19,6 +19,8 @@ internal val geglSpecs: Map<String, FilterSpec> by lazy {
         val props = GeglOperations.properties(operation)
         val keys = props.map { it.getString("key") }
         val distances = props.filter { it.getString("unit") in SCALED_UNITS }.map { it.getString("key") }.toSet() + UNTAGGED_DISTANCES[operation].orEmpty()
+        val bounds = props.associate { it.getString("key") to (it.getDouble("allowedMin")..it.getDouble("allowedMax")) }
+        val integrals = props.filter { val kind = it.getString("kind"); kind == "int" || kind == "uint" || kind == "seed" }.map { it.getString("key") }.toSet()
         val parameters = props.map { p ->
             val kind = p.getString("kind")
             val options = p.optJSONArray("choices")?.let { choices -> List(choices.length()) { choices.getJSONObject(it) } }.orEmpty()
@@ -33,7 +35,7 @@ internal val geglSpecs: Map<String, FilterSpec> by lazy {
             metadata(p, Param(p.getString("label"), 0f..1f, 0f, color = p.getDouble("default").toLong().toInt()))
         }
         FilterSpec(parameters, colors, GeglOperations.description(operation).takeIf { addsInformation(title, it) }.orEmpty()) { values, picked ->
-            GeglFilter(title, operation, keys.indices.associate { keys[it] to values[it].toDouble() } + picked.mapValues { it.value.toDouble() }, distances)
+            GeglFilter(title, operation, keys.indices.associate { keys[it] to values[it].toDouble() } + picked.mapValues { it.value.toDouble() }, distances, bounds, integrals)
         }
     }
 }

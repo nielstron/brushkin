@@ -328,28 +328,31 @@ class StrokeOp(
             (cx - r).roundToInt().toFloat(), (cy - r).roundToInt().toFloat(),
             (cx - r).roundToInt() + max(1, (2 * r).roundToInt()).toFloat(), (cy - r).roundToInt() + max(1, (2 * r).roundToInt()).toFloat()
         ) else RectF(cx - r, cy - r, cx + r, cy + r)
-        val ir = Rect()
+        val rawIr = Rect()
         // A rotated tip needs the rect's circumcircle.
         val turned = !pencil && (angle != 0f || mirrored)
-        if (turned) RectF(cx - r * 1.42f, cy - r * 1.42f, cx + r * 1.42f, cy + r * 1.42f).roundOut(ir) else dst.roundOut(ir)
+        if (turned) RectF(cx - r * 1.42f, cy - r * 1.42f, cx + r * 1.42f, cy + r * 1.42f).roundOut(rawIr) else dst.roundOut(rawIr)
+        val ir = Rect(rawIr)
         if (!ir.intersect(0, 0, target.width, target.height)) return
         changed.union(ir)
-        if (tool == PaintTool.SMUDGE) { smudgeDab(dst, ir, alpha); return }
+        if (tool == PaintTool.SMUDGE) { smudgeDab(dst, rawIr, ir, alpha); return }
         dabPaint.alpha = (alpha * 255).roundToInt().coerceIn(1, 255)
         if (frameCount > 1) tip = TipCache.get(s.size, effective, pencil, rnd.nextInt(frameCount))
         target.forTilesIn(ir) { i ->
+            val tx = target.tileX(i); val ty = target.tileY(i)
+            val tw = min(TILE, target.width - tx); val th = min(TILE, target.height - ty)
             val b = buf.getOrPut(i) { Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ALPHA_8) }
             canvas.setBitmap(b)
             canvas.save()
-            canvas.translate(-target.tileX(i).toFloat(), -target.tileY(i).toFloat())
+            canvas.clipRect(0, 0, tw, th)
+            canvas.translate(-tx.toFloat(), -ty.toFloat())
             if (turned) { canvas.rotate(angle, cx, cy); if (mirrored) canvas.scale(-1f, 1f, cx, cy) }
             canvas.drawBitmap(tip, tipRect, dst, dabPaint)
             canvas.restore()
             dirty.add(i)
             // ir already covers the (rotated) dab; one extra pixel guards filtering at its edge.
-            val tx = target.tileX(i); val ty = target.tileY(i)
             val area = Rect(ir.left - tx - 1, ir.top - ty - 1, ir.right - tx + 1, ir.bottom - ty + 1)
-            area.intersect(0, 0, TILE, TILE)
+            area.intersect(0, 0, tw, th)
             dirtyArea.getOrPut(i) { Rect() }.union(area)
         }
         canvas.setBitmap(null)
@@ -358,7 +361,8 @@ class StrokeOp(
     // ------------------------------------------------------------ effect tools
 
     private val effectTiles = HashMap<Int, Bitmap>()
-    private val effectScratch by lazy { Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ARGB_8888) }
+    private var effectScratchBmp: Bitmap? = null
+    private val effectScratch: Bitmap get() = effectScratchBmp ?: Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ARGB_8888).also { effectScratchBmp = it }
     private val effectPaint by lazy {
         Paint().apply {
             alpha = (s.opacity * 255).roundToInt()
@@ -429,16 +433,21 @@ class StrokeOp(
     }
 
     /** The pre-stroke layer, for perspective clone's arbitrary source lookups. */
-    private val original by lazy { Bitmap.createBitmap(region(0, 0, target.width, target.height), target.width, target.height, Bitmap.Config.ARGB_8888) }
+    private var originalBmp: Bitmap? = null
+    private val original: Bitmap get() = originalBmp ?: Bitmap.createBitmap(region(0, 0, target.width, target.height), target.width, target.height, Bitmap.Config.ARGB_8888).also { originalBmp = it }
 
     private fun perspectiveTile(m: android.graphics.Matrix, tx: Int, ty: Int): IntArray {
         // Destination p shows source m(p): draw the original through m⁻¹.
         val inv = android.graphics.Matrix(); if (!m.invert(inv)) return IntArray(TILE * TILE)
         val out = Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out)
-        c.translate(-tx.toFloat(), -ty.toFloat()); c.concat(inv)
-        c.drawBitmap(original, 0f, 0f, Paint().apply { isFilterBitmap = true })
-        return IntArray(TILE * TILE).also { out.getPixels(it, 0, TILE, 0, 0, TILE, TILE) }
+        return try {
+            val c = Canvas(out)
+            c.translate(-tx.toFloat(), -ty.toFloat()); c.concat(inv)
+            c.drawBitmap(original, 0f, 0f, Paint().apply { isFilterBitmap = true })
+            IntArray(TILE * TILE).also { out.getPixels(it, 0, TILE, 0, 0, TILE, TILE) }
+        } finally {
+            out.recycle()
+        }
     }
 
     private fun recompositeEffect(i: Int) {
@@ -482,61 +491,91 @@ class StrokeOp(
         target.touched(i)
     }
 
-    private fun smudgeDab(dst: RectF, ir: Rect, alpha: Float) {
-        val d = max(1, ir.width().coerceAtLeast(ir.height()))
-        val size = max(d, 2)
-        if (smudgeTmp == null || smudgeTmp!!.width != size) {
-            smudgeBuf?.recycle(); smudgeBuf = null
+    private fun smudgeDab(dst: RectF, rawIr: Rect, ir: Rect, alpha: Float) {
+        val size = max(2, max(rawIr.width(), rawIr.height()))
+        if (smudgeTmp == null || smudgeTmp!!.width < size) {
             smudgeTmp?.recycle()
             smudgeStamp?.recycle()
             smudgeTmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
             smudgeStamp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         }
         val tmp = smudgeTmp!!
-        // Sample what's under the dab.
+        // Sample what's under the dab in unclipped dab coordinates so canvas edges don't shift carried paint.
         tmp.eraseColor(0)
         smudgeCanvas.setBitmap(tmp)
+        if (target.fill != 0) {
+            smudgeCanvas.save()
+            smudgeCanvas.clipRect(ir.left - rawIr.left, ir.top - rawIr.top, ir.right - rawIr.left, ir.bottom - rawIr.top)
+            smudgeCanvas.drawColor(target.fill, PorterDuff.Mode.SRC)
+            smudgeCanvas.restore()
+        }
         target.forTilesIn(ir) { i ->
             val t = target.tiles[i] ?: return@forTilesIn
-            smudgeCanvas.drawBitmap(t, (target.tileX(i) - ir.left).toFloat(), (target.tileY(i) - ir.top).toFloat(), null)
+            val tx = target.tileX(i); val ty = target.tileY(i)
+            val tw = min(TILE, target.width - tx); val th = min(TILE, target.height - ty)
+            smudgeCanvas.save()
+            smudgeCanvas.clipRect(tx - rawIr.left, ty - rawIr.top, tx + tw - rawIr.left, ty + th - rawIr.top)
+            smudgeCanvas.drawBitmap(t, (tx - rawIr.left).toFloat(), (ty - rawIr.top).toFloat(), null)
+            smudgeCanvas.restore()
         }
-        val sb = smudgeBuf
+        var sb = smudgeBuf
         if (sb == null) {
             smudgeCanvas.setBitmap(null)
-            smudgeBuf = tmp.copy(Bitmap.Config.ARGB_8888, true)
+            smudgeBuf = Bitmap.createBitmap(tmp, 0, 0, size, size)
             return
+        }
+        if (sb.width != size || sb.height != size) {
+            val scaled = Bitmap.createScaledBitmap(sb, size, size, true)
+            if (scaled !== sb) sb.recycle()
+            sb = scaled
+            smudgeBuf = sb
         }
         // Mix carried paint with what's under the brush in place.
         smudgeMixPaint.alpha = ((1f - s.rate) * 255).roundToInt()
         smudgeCanvas.setBitmap(sb)
-        smudgeCanvas.drawBitmap(tmp, 0f, 0f, smudgeMixPaint)
+        smudgeCanvas.save()
+        smudgeCanvas.clipRect(ir.left - rawIr.left, ir.top - rawIr.top, ir.right - rawIr.left, ir.bottom - rawIr.top)
+        smudgeCanvas.drawBitmap(tmp, Rect(0, 0, size, size), Rect(0, 0, size, size), smudgeMixPaint)
+        smudgeCanvas.restore()
         // Shape by the tip and apply.
         val stamp = smudgeStamp!!
         stamp.eraseColor(0)
         smudgeCanvas.setBitmap(stamp)
         smudgeCanvas.drawBitmap(sb, 0f, 0f, null)
-        MaskOps.apply(smudgeCanvas, tip, RectF(dst.left - ir.left, dst.top - ir.top, dst.right - ir.left, dst.bottom - ir.top))
-        if (selection != null) MaskOps.apply(smudgeCanvas, selection.mask, -ir.left.toFloat(), -ir.top.toFloat())
+        MaskOps.apply(smudgeCanvas, tip, RectF(dst.left - rawIr.left, dst.top - rawIr.top, dst.right - rawIr.left, dst.bottom - rawIr.top))
+        if (selection != null) MaskOps.apply(smudgeCanvas, selection.mask, -rawIr.left.toFloat(), -rawIr.top.toFloat())
         smudgeCanvas.setBitmap(null)
         smudgeApplyPaint.alpha = (alpha * s.opacity * 255).roundToInt()
         smudgeApplyPaint.xfermode = if (lockAlpha) PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP) else null
+        val srcRect = Rect(0, 0, size, size)
         target.forTilesIn(ir) { i ->
+            val tx = target.tileX(i); val ty = target.tileY(i)
+            val tw = min(TILE, target.width - tx); val th = min(TILE, target.height - ty)
             val t = session.writable(i)
             canvas.setBitmap(t)
-            canvas.drawBitmap(stamp, (ir.left - target.tileX(i)).toFloat(), (ir.top - target.tileY(i)).toFloat(), smudgeApplyPaint)
+            canvas.save()
+            canvas.clipRect(0, 0, tw, th)
+            val dx = rawIr.left - tx; val dy = rawIr.top - ty
+            canvas.drawBitmap(stamp, srcRect, Rect(dx, dy, dx + size, dy + size), smudgeApplyPaint)
+            canvas.restore()
             target.touched(i)
         }
         canvas.setBitmap(null)
     }
 
-    private fun releaseSmudge() {
+    private fun releaseResources() {
         smudgeBuf?.recycle(); smudgeBuf = null
         smudgeTmp?.recycle(); smudgeTmp = null
         smudgeStamp?.recycle(); smudgeStamp = null
+        buf.values.forEach { it.recycle() }; buf.clear()
+        effectTiles.values.forEach { it.recycle() }; effectTiles.clear()
+        scratch?.recycle()
+        effectScratchBmp?.recycle(); effectScratchBmp = null
+        originalBmp?.recycle(); originalBmp = null
     }
 
-    fun finish(): Map<Int, Pair<Bitmap?, Bitmap?>> { releaseSmudge(); return session.finish() }
-    fun cancel() { releaseSmudge(); session.cancel() }
+    fun finish(): Map<Int, Pair<Bitmap?, Bitmap?>> { releaseResources(); return session.finish() }
+    fun cancel() { releaseResources(); session.cancel() }
 
     companion object {
         fun isTap(points: List<StrokePoint>) = points.size < 2 || points.all { abs(it.x - points[0].x) < 1 && abs(it.y - points[0].y) < 1 }

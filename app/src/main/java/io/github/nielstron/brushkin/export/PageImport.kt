@@ -41,11 +41,12 @@ object PageImport {
     /** [width]×[height]: SVG pixels at [SVG_DPI], PDF points (1/72 inch) or TIFF pixels. [directory] is TIFF's. */
     data class Page(val width: Float, val height: Float, val directory: Int = 0)
 
-    class Source(val kind: Kind, val data: ByteArray, val pages: List<Page>, val password: String? = null) {
+    class Source(val kind: Kind, val data: ByteArray, val pages: List<Page>, val password: String? = null, preloadedMarkup: String? = null) {
         val width get() = pages[0].width
         val height get() = pages[0].height
         val pageCount get() = pages.size
-        internal val markup: String? = if (kind == Kind.SVG) svgText(data) else null
+        internal val markup: String? = if (kind == Kind.SVG) (preloadedMarkup ?: svgText(data)) else null
+        internal val parsedSvg: SVG? by lazy { markup?.let { SVG.getFromString(it).apply { renderDPI = SVG_DPI.toFloat() } } }
         /** Inches per unit of [width]: SVG pixels are 1/96 inch, PDF points 1/72; TIFF has none here. */
         val inchesPerUnit get() = when (kind) { Kind.SVG -> 1f / SVG_DPI; Kind.PDF -> 1f / 72f; Kind.TIFF -> 0f }
     }
@@ -101,8 +102,9 @@ object PageImport {
      */
     fun probe(data: ByteArray, password: String? = null): Source? {
         svgText(data)?.let { markup ->
-            val (w, h) = svgSize(SVG.getFromString(markup))
-            return Source(Kind.SVG, data, listOf(Page(w, h)))
+            val svg = SVG.getFromString(markup)
+            val (w, h) = svgSize(svg)
+            return Source(Kind.SVG, data, listOf(Page(w, h)), preloadedMarkup = markup)
         }
         if (isPdf(data)) return Reader.pdf(data, password) { r ->
             if (r.pageCount == 0) error("the PDF has no pages")
@@ -149,12 +151,17 @@ object PageImport {
     /** Draws pages of [source]; keep it open while drawing several (the dialog's thumbnails, all chosen pages). */
     class Reader(val source: Source) : Closeable {
         private var file: File? = null
+        private var fd: ParcelFileDescriptor? = null
         private var pdf: PdfRenderer? = null
 
         init {
             if (source.kind == Kind.PDF) {
                 val f = File.createTempFile("import", ".pdf")
-                try { f.writeBytes(source.data); pdf = open(f, source.password); file = f } catch (t: Throwable) { f.delete(); throw t }
+                try {
+                    f.writeBytes(source.data)
+                    val (openedFd, renderer) = open(f, source.password)
+                    fd = openedFd; pdf = renderer; file = f
+                } catch (t: Throwable) { f.delete(); throw t }
             }
         }
 
@@ -162,18 +169,20 @@ object PageImport {
          * Page [index] stretched to [w]×[h] (SVG and PDF; TIFF pages come at their own size, shrunk
          * by a whole factor if they're larger), white where transparent if [o] asks.
          */
-        @Synchronized fun page(index: Int, w: Int, h: Int, o: Options): Bitmap {
+        @Synchronized fun page(index: Int, w: Int, h: Int, o: Options, maxPixels: Long = w.toLong() * h): Bitmap {
             val page = source.pages[index]
-            val b = when (source.kind) {
+            return when (source.kind) {
                 Kind.SVG -> Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
+                    o.fill?.let(b::eraseColor)
                     // Sized at CSS resolution; the chosen resolution is already in [w]×[h].
-                    val svg = SVG.getFromString(source.markup!!).apply { renderDPI = SVG_DPI.toFloat() }
+                    val svg = source.parsedSvg!!
                     val (nw, nh) = svgSize(svg)
                     // Scaling the canvas (not the viewport) also stretches when the proportions changed.
                     val c = Canvas(b).apply { scale(w / nw, h / nh) }
                     svg.renderToCanvas(c, RenderOptions().viewPort(0f, 0f, nw, nh))
                 }
                 Kind.PDF -> Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
+                    o.fill?.let(b::eraseColor)
                     pdf!!.openPage(index).use { p ->
                         val m = Matrix().apply { setScale(w / page.width, h / page.height) }
                         if (pdfExtras) p.render(b, null, m, renderParams(o.annotations))
@@ -181,16 +190,17 @@ object PageImport {
                     }
                 }
                 Kind.TIFF -> {
-                    val px = NativeDecode.tiff(source.data, page.directory, maxOf(w, h), w.toLong() * h)
-                    Bitmap.createBitmap(px, 2, px[0], px[0], px[1], Bitmap.Config.ARGB_8888).let { if (it.isMutable) it else it.copy(Bitmap.Config.ARGB_8888, true).also { _ -> it.recycle() } }
+                    val px = NativeDecode.tiff(source.data, page.directory, maxOf(w, h), maxPixels)
+                    val b = Bitmap.createBitmap(px[0], px[1], Bitmap.Config.ARGB_8888).apply {
+                        setPixels(px, 2, px[0], 0, 0, px[0], px[1])
+                    }
+                    o.fill?.let { fill ->
+                        val filled = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888).apply { eraseColor(fill) }
+                        Canvas(filled).drawBitmap(b, 0f, 0f, null); b.recycle()
+                        filled
+                    } ?: b
                 }
             }
-            o.fill?.let { fill ->
-                val filled = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888).apply { eraseColor(fill) }
-                Canvas(filled).drawBitmap(b, 0f, 0f, null); b.recycle()
-                return filled
-            }
-            return b
         }
 
         /** A small preview of page [index] for choosing pages. */
@@ -201,14 +211,20 @@ object PageImport {
             return page(index, w, h, Options(w, h, SVG_DPI, fill = if (source.kind == Kind.PDF) Color.WHITE else null))
         }
 
-        override fun close() { pdf?.close(); file?.delete() }
+        override fun close() {
+            try { pdf?.close() } finally {
+                runCatching { fd?.close() }
+                file?.delete()
+            }
+        }
 
         companion object {
-            private fun open(f: File, password: String?): PdfRenderer {
+            private fun open(f: File, password: String?): Pair<ParcelFileDescriptor, PdfRenderer> {
                 val fd = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)
                 try {
-                    return if (password != null && pdfExtras) PdfRenderer(fd, android.graphics.pdf.LoadParams.Builder().setPassword(password).build())
+                    val renderer = if (password != null && pdfExtras) PdfRenderer(fd, android.graphics.pdf.LoadParams.Builder().setPassword(password).build())
                     else PdfRenderer(fd)
+                    return fd to renderer
                 } catch (e: SecurityException) {
                     fd.close()
                     if (!pdfExtras) throw IllegalStateException("the PDF is password-protected, which needs Android 15 to open")
@@ -218,7 +234,11 @@ object PageImport {
 
             internal fun <T> pdf(data: ByteArray, password: String?, block: (PdfRenderer) -> T): T {
                 val f = File.createTempFile("import", ".pdf")
-                try { f.writeBytes(data); return open(f, password).use(block) } finally { f.delete() }
+                try {
+                    f.writeBytes(data)
+                    val (fd, renderer) = open(f, password)
+                    return try { renderer.use(block) } finally { runCatching { fd.close() } }
+                } finally { f.delete() }
             }
 
             @androidx.annotation.RequiresApi(35)
@@ -240,17 +260,27 @@ object PageImport {
         val sx = o.width / s.width; val sy = o.height / s.height
         val budget = if (o.asImages) maxPixels else maxPixels / chosen.size
         var cap = 1f
-        for (i in chosen) {
-            val p = s.pages[i]
-            val w = p.width * sx; val h = p.height * sy
-            cap = minOf(cap, maxDim / maxOf(w, h), sqrt(budget / (w.toDouble() * h)).toFloat())
+        if (s.kind != Kind.TIFF) {
+            for (i in chosen) {
+                val p = s.pages[i]
+                val w = p.width * sx; val h = p.height * sy
+                cap = minOf(cap, maxDim / maxOf(w, h), sqrt(budget / (w.toDouble() * h)).toFloat())
+            }
         }
+        var scaledDown = cap < 1f
         Reader(s).use { r ->
             for (i in chosen) {
                 val p = s.pages[i]
-                page(i, r.page(i, maxOf(1, (p.width * sx * cap).roundToInt()), maxOf(1, (p.height * sy * cap).roundToInt()), o))
+                val b = if (s.kind == Kind.TIFF) {
+                    r.page(i, maxDim, maxDim, o, budget).also {
+                        if (it.width < p.width.roundToInt() || it.height < p.height.roundToInt()) scaledDown = true
+                    }
+                } else {
+                    r.page(i, maxOf(1, (p.width * sx * cap).roundToInt()), maxOf(1, (p.height * sy * cap).roundToInt()), o)
+                }
+                page(i, b)
             }
         }
-        return Result(cap < 1f, (o.resolution * cap).roundToInt())
+        return Result(scaledDown, (o.resolution * cap).roundToInt())
     }
 }

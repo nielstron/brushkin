@@ -1,4 +1,6 @@
+#include <algorithm>
 #include <csetjmp>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -20,26 +22,52 @@ static jbyteArray bytes(JNIEnv *env, const unsigned char *data, size_t n) {
                             reinterpret_cast<const jbyte *>(data));
   return result;
 }
-static std::vector<unsigned char> rgba(JNIEnv *env, jintArray pixels, int w,
-                                       int h, bool white = false) {
-  if (w <= 0 || h <= 0 ||
+static bool validPixels(JNIEnv *env, jintArray pixels, int w, int h) {
+  if (!pixels || w <= 0 || h <= 0 ||
       static_cast<int64_t>(w) * h > env->GetArrayLength(pixels)) {
     fail(env, "Invalid image dimensions");
-    return {};
+    return false;
   }
+  return true;
+}
+static std::vector<unsigned char> rgba(JNIEnv *env, jintArray pixels, int w,
+                                       int h, bool white = false) {
+  if (!validPixels(env, pixels, w, h))
+    return {};
   const size_t count = static_cast<size_t>(w) * h;
-  std::vector<jint> src(count);
-  env->GetIntArrayRegion(pixels, 0, static_cast<jsize>(count), src.data());
   std::vector<unsigned char> out(count * (white ? 3 : 4));
-  for (size_t i = 0; i < count; i++) {
-    unsigned int p = src[i], a = p >> 24;
-    int channels = white ? 3 : 4;
-    for (int c = 0; c < 3; c++) {
-      unsigned int v = (p >> (16 - c * 8)) & 255;
-      out[i * channels + c] = white ? (v * a + 255 * (255 - a) + 127) / 255 : v;
+  constexpr size_t BAND = 1 << 16;
+  std::vector<jint> band(std::min(count, BAND));
+  for (size_t offset = 0; offset < count; offset += band.size()) {
+    const size_t n = std::min(band.size(), count - offset);
+    env->GetIntArrayRegion(pixels, static_cast<jsize>(offset),
+                           static_cast<jsize>(n), band.data());
+    if (white) {
+      unsigned char *dst = out.data() + offset * 3;
+      for (size_t i = 0; i < n; i++) {
+        const uint32_t p = static_cast<uint32_t>(band[i]), a = p >> 24;
+        const uint32_t r = (p >> 16) & 255u, g = (p >> 8) & 255u, b = p & 255u;
+        if (a == 255u) {
+          dst[i * 3] = r;
+          dst[i * 3 + 1] = g;
+          dst[i * 3 + 2] = b;
+        } else {
+          const uint32_t bg = 255u * (255u - a) + 127u;
+          dst[i * 3] = (r * a + bg) / 255u;
+          dst[i * 3 + 1] = (g * a + bg) / 255u;
+          dst[i * 3 + 2] = (b * a + bg) / 255u;
+        }
+      }
+    } else {
+      unsigned char *dst = out.data() + offset * 4;
+      for (size_t i = 0; i < n; i++) {
+        const uint32_t p = static_cast<uint32_t>(band[i]);
+        dst[i * 4] = (p >> 16) & 255u;
+        dst[i * 4 + 1] = (p >> 8) & 255u;
+        dst[i * 4 + 2] = p & 255u;
+        dst[i * 4 + 3] = p >> 24;
+      }
     }
-    if (!white)
-      out[i * 4 + 3] = a;
   }
   return out;
 }
@@ -228,8 +256,7 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_io_github_nielstron_brushkin_codec_NativeExport_png(
     JNIEnv *env, jobject, jintArray pixels, jint w, jint h, jint format,
     jint compression, jboolean interlace) {
-  auto src = rgba(env, pixels, w, h);
-  if (src.empty())
+  if (!validPixels(env, pixels, w, h))
     return nullptr;
   bool gray = format >= 5, alpha = format == 0 || format == 2 || format == 4 ||
                                    format == 6 || format == 8;
@@ -239,17 +266,27 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_png(
   const size_t count = static_cast<size_t>(w) * h;
   const size_t rowBytes = static_cast<size_t>(w) * channels * (depth / 8);
   std::vector<unsigned char> converted(count * channels * (depth / 8));
+  constexpr size_t BAND = 1 << 16;
+  std::vector<jint> band(std::min(count, BAND));
   size_t index = 0;
-  for (size_t i = 0; i < count; i++) {
-    auto p = &src[i * 4];
-    unsigned char g = (p[0] * 299 + p[1] * 587 + p[2] * 114 + 500) / 1000;
-    for (int c = 0; c < channels; c++) {
-      int value = (alpha && c == channels - 1) ? p[3] : (gray ? g : p[c]);
-      if (!alpha)
-        value = (value * p[3] + 255 * (255 - p[3]) + 127) / 255;
-      converted[index++] = value;
-      if (depth == 16)
-        converted[index++] = value;
+  for (size_t offset = 0; offset < count; offset += band.size()) {
+    const size_t n = std::min(band.size(), count - offset);
+    env->GetIntArrayRegion(pixels, static_cast<jsize>(offset),
+                           static_cast<jsize>(n), band.data());
+    for (size_t i = 0; i < n; i++) {
+      const uint32_t px = static_cast<uint32_t>(band[i]);
+      const uint32_t a = px >> 24;
+      const uint32_t r = (px >> 16) & 255u, gr = (px >> 8) & 255u, b = px & 255u;
+      const uint32_t g = gray ? (r * 299u + gr * 587u + b * 114u + 500u) / 1000u : 0u;
+      const uint32_t comps[3] = {r, gr, b};
+      for (int c = 0; c < channels; c++) {
+        uint32_t value = (alpha && c == channels - 1) ? a : (gray ? g : comps[c]);
+        if (!alpha && a != 255u)
+          value = (value * a + 255u * (255u - a) + 127u) / 255u;
+        converted[index++] = static_cast<unsigned char>(value);
+        if (depth == 16)
+          converted[index++] = static_cast<unsigned char>(value);
+      }
     }
   }
   std::vector<png_bytep> rows(h);
@@ -372,6 +409,10 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_animationAdd(
   pic.height = h;
   pic.use_argb = 1;
   auto encoder = reinterpret_cast<WebPAnimEncoder *>(handle);
+  if (!encoder) {
+    fail(env, "Invalid WebP animation encoder");
+    return;
+  }
   if (!WebPPictureImportRGBA(&pic, data.data(), w * 4) ||
       !WebPAnimEncoderAdd(encoder, &pic, timestamp, &config))
     fail(env, WebPAnimEncoderGetError(encoder));
@@ -381,6 +422,10 @@ extern "C" JNIEXPORT jbyteArray JNICALL
 Java_io_github_nielstron_brushkin_codec_NativeExport_animationFinish(
     JNIEnv *env, jobject, jlong handle, jint timestamp) {
   auto encoder = reinterpret_cast<WebPAnimEncoder *>(handle);
+  if (!encoder) {
+    fail(env, "Invalid WebP animation encoder");
+    return nullptr;
+  }
   WebPData out;
   WebPDataInit(&out);
   if (!WebPAnimEncoderAdd(encoder, nullptr, timestamp, nullptr) ||
@@ -395,7 +440,8 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_animationFinish(
 extern "C" JNIEXPORT void JNICALL
 Java_io_github_nielstron_brushkin_codec_NativeExport_animationClose(
     JNIEnv *, jobject, jlong handle) {
-  WebPAnimEncoderDelete(reinterpret_cast<WebPAnimEncoder *>(handle));
+  if (handle)
+    WebPAnimEncoderDelete(reinterpret_cast<WebPAnimEncoder *>(handle));
 }
 #include <gif_lib.h>
 extern "C" int GifQuantizeBuffer(unsigned int, unsigned int, int *,
@@ -448,17 +494,36 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_gifAdd(
     JNIEnv *env, jobject, jlong handle, jintArray pixels, jint w, jint h,
     jint delay, jint disposal, jboolean interlace) {
   auto output = reinterpret_cast<GifOutput *>(handle);
+  if (!output || !output->gif) {
+    fail(env, "Invalid GIF encoder");
+    return;
+  }
   auto data = rgba(env, pixels, w, h);
   if (data.empty())
     return;
-  std::vector<GifByteType> r(w * h), g(w * h), b(w * h), indices(w * h);
+  const size_t count = static_cast<size_t>(w) * h;
+  std::vector<GifByteType> r(count), g(count), b(count), indices(count);
   bool transparent = false;
-  for (int i = 0; i < w * h; i++) {
-    r[i] = data[i * 4];
-    g[i] = data[i * 4 + 1];
-    b[i] = data[i * 4 + 2];
-    if (data[i * 4 + 3] < 128)
+  GifByteType fillR = 0, fillG = 0, fillB = 0;
+  for (size_t i = 0; i < count; i++) {
+    if (data[i * 4 + 3] >= 128) {
+      fillR = data[i * 4];
+      fillG = data[i * 4 + 1];
+      fillB = data[i * 4 + 2];
+      break;
+    }
+  }
+  for (size_t i = 0; i < count; i++) {
+    if (data[i * 4 + 3] < 128) {
       transparent = true;
+      r[i] = fillR;
+      g[i] = fillG;
+      b[i] = fillB;
+    } else {
+      r[i] = data[i * 4];
+      g[i] = data[i * 4 + 1];
+      b[i] = data[i * 4 + 2];
+    }
   }
   auto map = GifMakeMapObject(256, nullptr);
   int colors = transparent ? 255 : 256;
@@ -472,7 +537,7 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_gifAdd(
   // giflib's quantizer bins at 5-bit precision; recover each palette centroid
   // from the original 8-bit samples.
   uint64_t sums[256][4]{};
-  for (int i = 0; i < w * h; i++)
+  for (size_t i = 0; i < count; i++)
     if (data[i * 4 + 3] >= 128) {
       auto color = indices[i];
       sums[color][0] += data[i * 4];
@@ -488,7 +553,7 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_gifAdd(
       map->Colors[i].Blue = (sums[i][2] + n / 2) / n;
     }
   if (transparent)
-    for (int i = 0; i < w * h; i++)
+    for (size_t i = 0; i < count; i++)
       if (data[i * 4 + 3] < 128)
         indices[i] = 255;
   GraphicsControlBlock control{disposal, false, (delay + 5) / 10,
@@ -503,11 +568,11 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_gifAdd(
     for (int pass = 0; pass < 4; pass++)
       for (int y = offsets[pass]; y < h; y += steps[pass])
         ok = ok &&
-             EGifPutLine(output->gif, indices.data() + y * w, w) != GIF_ERROR;
+             EGifPutLine(output->gif, indices.data() + static_cast<size_t>(y) * w, w) != GIF_ERROR;
   } else
     for (int y = 0; y < h; y++)
       ok = ok &&
-           EGifPutLine(output->gif, indices.data() + y * w, w) != GIF_ERROR;
+           EGifPutLine(output->gif, indices.data() + static_cast<size_t>(y) * w, w) != GIF_ERROR;
   GifFreeMapObject(map);
   if (!ok)
     fail(env, "GIF encoding failed");
@@ -517,6 +582,10 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_gifFinish(JNIEnv *env,
                                                                 jobject,
                                                                 jlong handle) {
   auto out = reinterpret_cast<GifOutput *>(handle);
+  if (!out || !out->gif) {
+    fail(env, "Invalid GIF encoder");
+    return nullptr;
+  }
   int error;
   int result = EGifCloseFile(out->gif, &error);
   out->gif = nullptr;
@@ -531,6 +600,8 @@ Java_io_github_nielstron_brushkin_codec_NativeExport_gifClose(JNIEnv *,
                                                                jobject,
                                                                jlong handle) {
   auto out = reinterpret_cast<GifOutput *>(handle);
+  if (!out)
+    return;
   if (out->gif) {
     int error;
     EGifCloseFile(out->gif, &error);

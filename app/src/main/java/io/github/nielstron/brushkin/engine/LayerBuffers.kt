@@ -132,16 +132,16 @@ object LayerBuffers {
     private fun writeBack(src: TiledBitmap, rendered: Long, sel: Bitmap?, px: IntArray): TiledBitmap {
         val w = src.width; val h = src.height
         val result = TiledBitmap(w, h, src.fill)
-        val mask = sel?.let {
-            if (it.width == w && it.height == h) Selection.maskBytes(it, w, h)
-            else Bitmap.createBitmap(it, 0, 0, w, h).let { crop ->
-                try { Selection.maskBytes(crop, w, h) } finally { crop.recycle() }
-            }
-        }
+        val mask = sel?.let { Selection.maskBytesRegion(it, 0, 0, w, h) }
         val orig = if (mask != null) IntArray(TILE * TILE) else null
         for (i in result.tiles.indices) {
             val x = result.tileX(i); val y = result.tileY(i)
             val tw = minOf(TILE, w - x); val th = minOf(TILE, h - y)
+            if (mask != null && isMaskZero(mask, w, x, y, tw, th)) {
+                result.tiles[i] = src.tiles[i]
+                result.versions.set(i, src.versions.get(i))
+                continue
+            }
             val n = tw * th
             NativeGegl.readRendered(rendered, x, y, tw, th, px)
             if (mask != null && orig != null) {
@@ -166,6 +166,14 @@ object LayerBuffers {
             result.tiles[i] = tile
         }
         return result
+    }
+
+    private fun isMaskZero(mask: ByteArray, w: Int, x: Int, y: Int, tw: Int, th: Int): Boolean {
+        for (r in 0 until th) {
+            val row = (y + r) * w + x
+            for (c in 0 until tw) if (mask[row + c].toInt() != 0) return false
+        }
+        return true
     }
 
     private fun isFill(px: IntArray, n: Int, fill: Int): Boolean {

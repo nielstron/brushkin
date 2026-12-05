@@ -74,12 +74,12 @@ import kotlin.math.roundToInt
  * and rotation, with a style bar above the keyboard.
  */
 @Composable
-fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: Int) {
+fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> Int) {
     val te = vm.textEdit ?: return
     val spec = te.spec
     val view = holder.view ?: return
     val density = LocalDensity.current
-    @Suppress("UNUSED_EXPRESSION") viewVersion // recompose when the view moves
+    @Suppress("UNUSED_EXPRESSION") viewVersion() // recompose when the view moves
 
     // Text box → screen.
     val m = android.graphics.Matrix(spec.matrix()).apply { postConcat(view.viewMatrix) }

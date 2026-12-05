@@ -193,7 +193,7 @@ fun Dialogs(vm: EditorViewModel, info: DocInfo, files: FileActions) {
         d == "border" -> TextPrompt("Border selection width (px)", "10", KeyboardType.Number, close) { v ->
             close(); v.toIntOrNull()?.coerceIn(1, 500)?.let { e.selectBorder(it) }
         }
-        d.startsWith("filter:") -> FilterPanel(vm, d.removePrefix("filter:"), close)
+        d.startsWith("filter:") -> androidx.compose.runtime.key(d) { FilterPanel(vm, d.removePrefix("filter:"), close) }
     }
 }
 
@@ -566,7 +566,9 @@ fun GradientEditor(vm: EditorViewModel, close: () -> Unit) {
                 val segs = s.zipWithNext { a, b -> io.github.nielstron.brushkin.engine.GradientRes.Segment(a.first, (a.first + b.first) / 2, b.first, a.second, b.second) }
                 if (segs.isNotEmpty()) {
                     val g = io.github.nielstron.brushkin.engine.GradientRes(name.ifBlank { "Custom" }, segs)
-                    vm.gradient = vm.resources.saveGradient(g, g0.takeIf { it.file != null })
+                    val prev = g0.takeIf { it.file != null }
+                    vm.gradient = g
+                    vm.saveGradientAsync(g, prev)
                 }
                 close()
             }) { Text("Save") }
@@ -608,9 +610,12 @@ fun PatternEditor(vm: EditorViewModel, close: () -> Unit) {
             Column(Modifier.verticalScroll(androidx.compose.foundation.rememberScrollState())) {
                 Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     for (p in list) {
-                        val img = remember(p) { p.bitmap.asImageBitmap() }
+                        val brush = remember(p) {
+                            val img = p.bitmap.asImageBitmap()
+                            androidx.compose.ui.graphics.ShaderBrush(androidx.compose.ui.graphics.ImageShader(img, androidx.compose.ui.graphics.TileMode.Repeated, androidx.compose.ui.graphics.TileMode.Repeated))
+                        }
                         Box(Modifier.size(48.dp).clip(RoundedCornerShape(10.dp)).border(2.dp, if (cur === p) Ui.accent else Ui.border, RoundedCornerShape(10.dp)).clickable { cur = p }
-                            .drawBehind { var y = 0f; while (y < size.height) { var x = 0f; while (x < size.width) { drawImage(img, androidx.compose.ui.geometry.Offset(x, y)); x += img.width.coerceAtLeast(1) }; y += img.height.coerceAtLeast(1) } })
+                            .drawBehind { drawRect(brush) })
                     }
                 }
                 cur?.let { p ->
@@ -622,7 +627,12 @@ fun PatternEditor(vm: EditorViewModel, close: () -> Unit) {
                         Chip("2× size", false) { update { ops.scale(it, 2f) } }
                         Chip("Offset ½", false) { update { ops.offsetHalf(it) } }
                         Chip("Make seamless", false) { update { ops.seamless(it) } }
-                        Chip("Delete", false) { vm.resources.delete(p.file); if (vm.pattern === p) vm.pattern = null; cur = null }
+                        Chip("Delete", false) {
+                            val file = p.file
+                            if (vm.pattern === p) vm.pattern = null
+                            cur = null
+                            vm.deleteResourceAsync(file)
+                        }
                     }
                 }
                 SectionLabel("New from colors", Modifier.padding(top = 14.dp, bottom = 6.dp))

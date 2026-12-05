@@ -42,7 +42,7 @@ object Effects {
     // Weak keys: results go away with the layer versions (undo history) they belong to.
     private val cache: MutableMap<TiledBitmap, Entry> = java.util.Collections.synchronizedMap(java.util.WeakHashMap())
     private val scheduling = Any()
-    private val pending = mutableSetOf<TiledBitmap>()
+    private val requested = java.util.WeakHashMap<TiledBitmap, List<LayerEffect>>()
     private val _computing = kotlinx.coroutines.flow.MutableStateFlow(false)
     val computing: kotlinx.coroutines.flow.StateFlow<Boolean> = _computing
 
@@ -57,38 +57,53 @@ object Effects {
     private class Pipeline(val effects: List<LayerEffect>, val stages: List<Pair<Filter?, IncrementalFilter?>>) {
         fun close() = stages.forEach { it.second?.close() }
         fun render(source: TiledBitmap): TiledBitmap {
-            var result=source
+            var result = source
             for ((filter, incremental) in stages) if (filter != null) {
-                result=try { incremental?.render(result) ?: applyFilterBanded(result,filter,null) }
+                result = try { incremental?.render(result) ?: applyFilterBanded(result, filter, null) }
                     catch (e: Exception) { reportSkipped(filter.name, e); result }
             }
             return result
         }
     }
-    // Native graphs need explicit disposal. Keep only the two most recently rendered layers;
-    // evicting a pipeline leaves the displayed bitmap cache intact. UI never takes this lock.
-    private val pipelines=LinkedHashMap<TiledBitmap,Pipeline>(4,0.75f,true)
+    // Native graphs need explicit disposal. Keep only the two most recently rendered layers (weakly
+    // referenced so deleted/historic bitmaps are never pinned); UI never takes this lock.
+    private val pipelines = ArrayList<Pair<java.lang.ref.WeakReference<TiledBitmap>, Pipeline>>()
+
+    fun release(t: TiledBitmap) {
+        cache.remove(t)
+        synchronized(pipelines) {
+            pipelines.removeAll { (owner, p) -> (owner.get() == null || owner.get() === t).also { if (it) p.close() } }
+        }
+    }
+
+    fun clear() {
+        cache.clear()
+        skipped.clear()
+        synchronized(pipelines) {
+            pipelines.forEach { it.second.close() }
+            pipelines.clear()
+        }
+    }
+
     private fun compute(t: TiledBitmap, effects: List<LayerEffect>): TiledBitmap = synchronized(pipelines) {
+        pipelines.removeAll { (owner, p) -> (owner.get() == null).also { if (it) p.close() } }
+        val existingIdx = pipelines.indexOfFirst { it.first.get() === t }
         if (effects.isEmpty()) {
-            pipelines.remove(t)?.close()
+            if (existingIdx >= 0) pipelines.removeAt(existingIdx).second.close()
             return@synchronized t
         }
-        var pipeline=pipelines[t]
+        var pipeline = if (existingIdx >= 0) pipelines.removeAt(existingIdx).second else null
         if (pipeline == null || pipeline.effects != effects) {
-            pipelines.remove(t)
             // Adding an effect must not rerun the unchanged prefix (e.g. blur → blur + exposure).
-            val prefix=pipeline?.effects?.zip(effects)?.takeWhile { (a,b) -> a == b }?.size ?: 0
-            val stages=pipeline?.stages?.take(prefix)?.toMutableList() ?: mutableListOf()
+            val prefix = pipeline?.effects?.zip(effects)?.takeWhile { (a, b) -> a == b }?.size ?: 0
+            val stages = pipeline?.stages?.take(prefix)?.toMutableList() ?: mutableListOf()
             pipeline?.stages?.drop(prefix)?.forEach { it.second?.close() }
-            while (pipelines.size >= 2) {
-                val oldest=pipelines.entries.iterator()
-                oldest.next().value.close(); oldest.remove()
-            }
+            while (pipelines.size >= 2) pipelines.removeAt(0).second.close()
             try {
-                for(e in effects.drop(prefix)) {
+                for (e in effects.drop(prefix)) {
                     stages.add(try {
-                        val filter=factory?.invoke(e)
-                        filter to filter?.incremental(t.width,t.height)
+                        val filter = factory?.invoke(e)
+                        filter to filter?.incremental(t.width, t.height)
                     } catch (failure: Exception) {
                         reportSkipped(e.name, failure); null to null
                     })
@@ -96,9 +111,9 @@ object Effects {
             } catch (e: Throwable) {
                 stages.forEach { it.second?.close() }; throw e
             }
-            pipeline=Pipeline(effects,stages)
-            pipelines[t]=pipeline
+            pipeline = Pipeline(effects, stages)
         }
+        pipelines.add(java.lang.ref.WeakReference(t) to pipeline)
         pipeline.render(t)
     }
 
@@ -121,26 +136,40 @@ object Effects {
     fun pixelsAsync(l: Layer, launch: (() -> Unit) -> Unit, onReady: () -> Unit): TiledBitmap {
         val fx = active(l)
         val t = l.pixels
-        if (fx.isEmpty() && cache[t] == null && synchronized(scheduling) { t !in pending }) return t
+        if (fx.isEmpty() && cache[t] == null && synchronized(scheduling) { !requested.containsKey(t) }) return t
         val k = key(t)
         val e = cache[t]
         if (e != null && e.key == k && e.effects == fx) return e.result
         val start = synchronized(scheduling) {
-            pending.add(t).also { _computing.value = pending.isNotEmpty() }
+            val running = requested.containsKey(t)
+            requested[t] = fx
+            _computing.value = requested.isNotEmpty()
+            !running
         }
         if (start) launch {
             try {
-                val k2 = key(t)
-                val r = compute(t, fx)
-                if (fx.isEmpty()) cache.remove(t) else cache[t] = Entry(k2, fx, r)
-            } finally {
-                synchronized(scheduling) {
-                    pending.remove(t)
-                    _computing.value = pending.isNotEmpty()
+                while (true) {
+                    val nextFx = synchronized(scheduling) { requested[t] } ?: break
+                    val k2 = key(t)
+                    val r = compute(t, nextFx)
+                    if (nextFx.isEmpty()) cache.remove(t) else cache[t] = Entry(k2, nextFx, r)
+                    val done = synchronized(scheduling) {
+                        if (requested[t] == nextFx && key(t) == k2) {
+                            requested.remove(t)
+                            _computing.value = requested.isNotEmpty()
+                            true
+                        } else false
+                    }
+                    if (done) break
                 }
-                // A fresh frame requests the latest pixels/parameters if they changed meanwhile.
-                onReady()
+            } catch (err: Throwable) {
+                synchronized(scheduling) {
+                    requested.remove(t)
+                    _computing.value = requested.isNotEmpty()
+                }
+                throw err
             }
+            onReady()
         }
         return if (fx.isEmpty()) t else e?.result ?: t
     }

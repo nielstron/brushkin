@@ -194,13 +194,16 @@ class ColorBalanceFilter(private val cyanRed: Float, private val magentaGreen: F
 }
 
 class GaussianBlurFilter(radius: Float) : Filter by GeglFilter("Gaussian Blur", "gegl:gaussian-blur",
-    mapOf("std-dev-x" to radius.toDouble(), "std-dev-y" to radius.toDouble()), setOf("std-dev-x", "std-dev-y"))
+    mapOf("std-dev-x" to radius.toDouble(), "std-dev-y" to radius.toDouble()), setOf("std-dev-x", "std-dev-y"),
+    mapOf("std-dev-x" to (0.0..1500.0), "std-dev-y" to (0.0..1500.0)))
 
 class UnsharpMaskFilter(radius: Float, amount: Float) : Filter by GeglFilter("Unsharp Mask", "gegl:unsharp-mask",
-    mapOf("std-dev" to radius.toDouble(), "scale" to amount.toDouble()), setOf("std-dev"))
+    mapOf("std-dev" to radius.toDouble(), "scale" to amount.toDouble()), setOf("std-dev"),
+    mapOf("std-dev" to (0.0..300.0)))
 
 class PixelizeFilter(block: Int) : Filter by GeglFilter("Pixelize", "gegl:pixelize",
-    mapOf("size-x" to block.toDouble(), "size-y" to block.toDouble()), setOf("size-x", "size-y"))
+    mapOf("size-x" to block.toDouble(), "size-y" to block.toDouble()), setOf("size-x", "size-y"),
+    mapOf("size-x" to (1.0..1e6), "size-y" to (1.0..1e6)), setOf("size-x", "size-y"))
 
 class NoiseFilter(amount: Float, seed: Long = 42) : Filter by GeglFilter("RGB Noise", "gegl:noise-rgb",
     mapOf("red" to amount.toDouble(), "green" to amount.toDouble(), "blue" to amount.toDouble(), "seed" to seed.toDouble()))
@@ -362,21 +365,63 @@ fun applyFilterBanded(target: TiledBitmap, f: Filter, sel: android.graphics.Bitm
     f.gegl?.let { return LayerBuffers.apply(target, it, sel, persistent) }
     val w = target.width; val h = target.height
     val result = TiledBitmap(w, h, target.fill)
-    val align = f.bandAlign
-    val bandH = if (f.wholeImage) h else maxOf(align, ((bandPixels / w).coerceAtLeast(1) / align) * align)
+    val align = if (!f.wholeImage && f.bandAlign == 1) TILE else f.bandAlign
+    val bandH = if (f.wholeImage) h else maxOf(align, ((bandPixels / w.coerceAtLeast(1)).coerceAtLeast(align) / align) * align)
     var y = 0
     while (y < h) {
         val y1 = minOf(h, y + bandH)
+        val maskBand = sel?.let { Selection.maskBytesRegion(it, 0, y, w, y1 - y) }
+        val tileAligned = y % TILE == 0 && (y1 == h || y1 % TILE == 0)
+        if (!f.wholeImage && maskBand != null && maskBand.all { it.toInt() == 0 }) {
+            if (tileAligned) {
+                for (ty in (y / TILE) until ((y1 + TILE - 1) / TILE)) for (tx in 0 until result.cols) {
+                    val idx = result.index(tx, ty)
+                    result.tiles[idx] = target.tiles[idx]
+                    result.versions.set(idx, target.versions.get(idx))
+                }
+            } else {
+                result.writeRows(y, target.readRows(y, y1), y1 - y)
+            }
+            y = y1
+            continue
+        }
         val a0 = maxOf(0, y - f.margin); val a1 = minOf(h, y1 + f.margin)
         val src = target.readRows(a0, a1)
         val res = f.apply(src, w, a1 - a0)
         val from = (y - a0) * w; val to = (y1 - a0) * w
-        val maskBand = sel?.let { Selection.maskBytes(android.graphics.Bitmap.createBitmap(it, 0, y, w, y1 - y), w, y1 - y) }
         // Without a margin the band is the whole result: no copy needed.
         val filtered = if (from == 0 && to == res.size) res else res.copyOfRange(from, to)
-        result.writeRows(y, if (maskBand == null) filtered else maskBlend(src.copyOfRange(from, to), filtered, maskBand, w, y1 - y), y1 - y)
+        val blended = if (maskBand == null) filtered else maskBlend(if (from == 0 && to == src.size) src else src.copyOfRange(from, to), filtered, maskBand, w, y1 - y)
+        result.writeRows(y, blended, y1 - y)
+        if (maskBand != null && tileAligned) {
+            for (ty in (y / TILE) until ((y1 + TILE - 1) / TILE)) {
+                val localY = ty * TILE - y
+                val th = minOf(TILE, y1 - ty * TILE)
+                for (tx in 0 until result.cols) {
+                    val x0 = tx * TILE; val tw = minOf(TILE, w - x0)
+                    var zero = true
+                    for (ry in 0 until th) {
+                        val row = (localY + ry) * w + x0
+                        for (rx in 0 until tw) if (maskBand[row + rx].toInt() != 0) { zero = false; break }
+                        if (!zero) break
+                    }
+                    if (zero) {
+                        val idx = result.index(tx, ty)
+                        result.tiles[idx]?.recycle()
+                        result.tiles[idx] = target.tiles[idx]
+                        result.versions.set(idx, target.versions.get(idx))
+                    }
+                }
+            }
+        }
         y = y1
     }
-    result.dropEmpty()
+    val tmp = IntArray(TILE * TILE)
+    for (i in result.tiles.indices) {
+        val t = result.tiles[i] ?: continue
+        if (t === target.tiles[i]) continue
+        t.getPixels(tmp, 0, TILE, 0, 0, TILE, TILE)
+        if (TiledBitmap.isFill(tmp, result.fill)) { t.recycle(); result.tiles[i] = null }
+    }
     return result
 }

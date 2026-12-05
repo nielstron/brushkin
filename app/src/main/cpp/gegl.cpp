@@ -592,7 +592,7 @@ Java_io_github_nielstron_brushkin_engine_NativeGegl_createSession(JNIEnv *env, j
     GeglRectangle extent{0,0,w,h};
     auto *buffer=gegl_buffer_new(&extent,rgbaU8());
     auto *input=gegl_node_new_child(graph,"operation","gegl:buffer-source","buffer",buffer,nullptr);
-    gegl_node_link(input,filter);
+    if (gegl_node_has_pad(filter,"input")) gegl_node_link(input,filter);
     auto *session=new EffectSession{graph,filter,buffer,extent,extent,regional != 0,false,opaqueOnly};
     g_signal_connect(filter,"invalidated",G_CALLBACK(invalidateEffect),session);
     // Prepare the source's buffer-changed subscription before the first tile upload.

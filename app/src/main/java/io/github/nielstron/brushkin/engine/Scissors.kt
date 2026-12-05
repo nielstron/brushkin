@@ -78,19 +78,27 @@ object Scissors {
         val thresh = gmax * 0.05f
         var edgeCount = 0
         for (v in g) if (v > thresh) edgeCount++
-        val ref = if (edgeCount == 0) gmax else {
-            val edges = FloatArray(edgeCount)
-            var idx = 0
-            for (v in g) if (v > thresh) edges[idx++] = v
-            java.util.Arrays.sort(edges)
-            edges[(edgeCount * 0.7f).toInt().coerceAtMost(edgeCount - 1)]
+        val ref = if (edgeCount == 0 || gmax <= thresh) gmax else {
+            val bins = IntArray(1024)
+            val scale = 1023f / (gmax - thresh)
+            for (v in g) if (v > thresh) {
+                bins[((v - thresh) * scale).toInt().coerceIn(0, 1023)]++
+            }
+            val target = (edgeCount * 0.7f).toInt().coerceAtMost(edgeCount - 1)
+            var acc = 0
+            var bin = 1023
+            for (b in 0 until 1024) {
+                acc += bins[b]
+                if (acc > target) { bin = b; break }
+            }
+            thresh + (bin + 0.5f) / scale
         }
         for (i in g.indices) { val t = 1f - (g[i] / ref).coerceAtMost(1f); g[i] = 0.01f + t * t }
         return g
     }
 
     private const val SQRT2 = 1.4142135f
-    private fun hypot(x: Int, y: Int) = sqrt((x * x + y * y).toFloat())
+    private fun hypot(x: Int, y: Int) = kotlin.math.hypot(x.toFloat(), y.toFloat())
 
     /** Min-heap of (non-negative float key, int value) packed into longs. */
     private class LongHeap(cap: Int) {

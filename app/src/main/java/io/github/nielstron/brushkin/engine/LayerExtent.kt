@@ -21,8 +21,10 @@ object LayerExtent {
     /** Bounds of everything on the layer, on and off the canvas (null if empty). */
     fun bounds(l: Layer): Rect? {
         var r = l.pixels.contentBounds()?.let { Rect(it) }
+        if (l.outside.isEmpty()) return r
+        val scratch = IntArray(TILE * TILE)
         for ((k, t) in l.outside) {
-            val b = alphaBounds(t) ?: continue
+            val b = alphaBounds(t, scratch) ?: continue
             b.offset(cx(k) * TILE, cy(k) * TILE)
             if (r == null) r = b else r.union(b)
         }
@@ -48,6 +50,7 @@ object LayerExtent {
         val y0 = Math.floorDiv(area.top, TILE); val y1 = Math.floorDiv(area.bottom - 1, TILE)
         // Don't let a far-flung transform allocate without bound.
         if ((x1 - x0 + 1).toLong() * (y1 - y0 + 1) > 4096) return out
+        val scratch = IntArray(TILE * TILE)
         for (ty in y0..y1) for (tx in x0..x1) {
             if (tx >= 0 && ty >= 0 && (tx + 1) * TILE <= w && (ty + 1) * TILE <= h) continue
             val tile = Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ARGB_8888)
@@ -55,26 +58,33 @@ object LayerExtent {
             // A boundary tile may contain both canvas and off-canvas pixels. Store only the latter.
             c.clipOutRect(0, 0, w, h)
             render(c)
-            if (alphaBounds(tile) != null) out[key(tx, ty)] = tile
+            if (alphaBounds(tile, scratch) != null) out[key(tx, ty)] = tile else tile.recycle()
         }
         return out
     }
 
     /** Re-lays a layer's content (all of it) through [m] onto a [w]×[h] canvas. */
     fun transform(l: Layer, m: Matrix, w: Int, h: Int): Pair<TiledBitmap, Map<Long, Bitmap>> {
+        val src = bounds(l) ?: return TiledBitmap(w, h) to emptyMap()
         val p = Paint().apply { isFilterBitmap = true }
         val canvasPart = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val c = Canvas(canvasPart); c.concat(m); draw(c, l, p)
-        val src = bounds(l) ?: return TiledBitmap(w, h) to emptyMap()
+        val tiles = try {
+            val c = Canvas(canvasPart); c.concat(m); draw(c, l, p)
+            TiledBitmap.fromBitmap(canvasPart)
+        } finally {
+            canvasPart.recycle()
+        }
         val r = RectF(src); m.mapRect(r)
         val area = Rect(); r.roundOut(area)
-        val outside = outsideTiles(area, w, h) { cc -> cc.concat(m); draw(cc, l, p) }
-        return TiledBitmap.fromBitmap(canvasPart) to outside
+        val outside = if (area.left >= 0 && area.top >= 0 && area.right <= w && area.bottom <= h) emptyMap()
+            else outsideTiles(area, w, h) { cc -> cc.concat(m); draw(cc, l, p) }
+        return tiles to outside
     }
 
-    private fun alphaBounds(b: Bitmap): Rect? {
+    private fun alphaBounds(b: Bitmap, scratch: IntArray? = null): Rect? {
         val w = b.width; val h = b.height
-        val px = IntArray(w * h); b.getPixels(px, 0, w, 0, 0, w, h)
+        val px = if (scratch != null && scratch.size >= w * h) scratch else IntArray(w * h)
+        b.getPixels(px, 0, w, 0, 0, w, h)
         var l = w; var t = h; var r = -1; var btm = -1
         for (y in 0 until h) for (x in 0 until w) if ((px[y * w + x] ushr 24) != 0) { if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; btm = y }
         return if (r < 0) null else Rect(l, t, r + 1, btm + 1)

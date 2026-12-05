@@ -18,15 +18,12 @@ import android.graphics.Shader
  * makes its values the source alpha, which is what masking needs.
  */
 object MaskOps {
-    private val src = RectF()
-    private val m = Matrix()
-
     fun apply(canvas: Canvas, mask: Bitmap, dst: RectF, mode: PorterDuff.Mode = PorterDuff.Mode.DST_IN) {
-        src.set(0f, 0f, mask.width.toFloat(), mask.height.toFloat())
+        val src = RectF(0f, 0f, mask.width.toFloat(), mask.height.toFloat())
         val p = Paint().apply {
             isFilterBitmap = true
             shader = BitmapShader(mask, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
-                setLocalMatrix(Matrix().apply { setRectToRect(RectF(src), dst, Matrix.ScaleToFit.FILL) })
+                setLocalMatrix(Matrix().apply { setRectToRect(src, dst, Matrix.ScaleToFit.FILL) })
             }
             xfermode = PorterDuffXfermode(mode)
         }

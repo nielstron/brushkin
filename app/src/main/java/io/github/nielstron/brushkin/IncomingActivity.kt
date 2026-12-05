@@ -12,9 +12,9 @@ import android.os.Bundle
 class IncomingActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Fresh flags: no forwarded result. The sender's grants are passed on to the editor; adding
+        // Fresh flags: no forwarded result. The sender's read grant is passed on to the editor; adding
         // one it didn't give would throw, as Brushkin can't grant what it can't read.
-        val grants = intent.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        val grants = intent.flags and Intent.FLAG_GRANT_READ_URI_PERMISSION
         startActivity(Intent(intent).setClass(this, MainActivity::class.java).setFlags(Intent.FLAG_ACTIVITY_NEW_TASK or grants))
         finish()
     }

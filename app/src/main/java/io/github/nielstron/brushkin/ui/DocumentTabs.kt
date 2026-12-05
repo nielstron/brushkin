@@ -35,6 +35,7 @@ private const val THUMBNAIL_SIZE = 480
 private const val NOT_SAVED = -1L
 /** Background documents kept in memory, undo history included; older ones wait on disk. */
 private const val MAX_PARKED = 2
+private val CLEAN_NAME_REGEX = Regex("[/\\\\:*?\"<>|\\p{Cntrl}]")
 
 /** What tools remember about one image and the view of it, kept while the tab is in the background. */
 class TabEdit(
@@ -52,10 +53,10 @@ class DocumentTab internal constructor(val id: Long, name: String) {
     var thumbnail by mutableStateOf<ImageBitmap?>(null); internal set
     /** The document while it's in memory in the background; null when active or only on disk. */
     internal var parked: ParkedDocument? = null
-    internal var savedVersion = NOT_SAVED
+    @Volatile internal var savedVersion = NOT_SAVED
     internal var edit: TabEdit? = null
     internal var lastUsed = 0L
-    internal var closed = false
+    @Volatile internal var closed = false
     /** Created empty in this session; a file opened now can take its place if it's still untouched. */
     internal var blank = false
 }
@@ -211,7 +212,8 @@ class DocumentTabs(
         if (outgoing == null) return
         outgoing.parked = out
         if (isClosing) return
-        val job = SaveJob(outgoing, engine.snapshot(out), out.version, engine.thumbnail(THUMBNAIL_SIZE, out), engine.historySnapshot(out))
+        val data = engine.captureSaveData(THUMBNAIL_SIZE, out) ?: return
+        val job = SaveJob(outgoing, data.stack, data.version, data.thumbnail, data.history)
         outgoing.thumbnail = job.thumbnail.asImageBitmap()
         scope.launch { write(job); evict() }
     }
@@ -309,7 +311,7 @@ class DocumentTabs(
     /** Names [tab] after a file, e.g. the one it was just saved as. */
     fun rename(tab: DocumentTab, name: String) = operation(guarded = false) {
         // The name also becomes the file name of exports and shares.
-        val clean = name.trim().replace(Regex("[/\\\\:*?\"<>|\\p{Cntrl}]"), "_")
+        val clean = name.trim().replace(CLEAN_NAME_REGEX, "_")
         if (clean.isEmpty() || clean == tab.name || tab !in items) return@operation
         tab.name = clean
         tab.blank = false
@@ -336,9 +338,8 @@ class DocumentTabs(
     private suspend fun saveJobForActive(): SaveJob? = lock.withLock {
         if (!resident) return null
         val tab = active
-        val version = engine.info.value.version
-        if (version == tab.savedVersion) return null
-        SaveJob(tab, engine.snapshot(), version, engine.thumbnail(THUMBNAIL_SIZE), engine.historySnapshot())
+        val data = engine.captureSaveData(THUMBNAIL_SIZE, skipVersion = tab.savedVersion) ?: return null
+        SaveJob(tab, data.stack, data.version, data.thumbnail, data.history)
     }
 
     /** Saves the active tab if it changed since its last save. */
@@ -355,22 +356,27 @@ class DocumentTabs(
 
     private suspend fun write(job: SaveJob) = writeLock.withLock {
         val tab = job.tab
-        if (tab.closed || job.version == tab.savedVersion) return@withLock
+        if (tab.closed || (tab.savedVersion != NOT_SAVED && job.version <= tab.savedVersion)) return@withLock
         runCatching {
             withContext(Dispatchers.IO) {
                 tabsDir.mkdirs()
                 val tmp = File(tabsDir, "${tab.id}.tmp")
-                tmp.outputStream().use { Ora.write(job.stack, it) }
-                // Image and history replace their files together, so a save cut off by the app being
-                // ended leaves the previous pair intact; the history matches the image it's written with.
                 val pending = File(historyDir, "${tab.id}.pending")
-                val historySaved = job.history != null && runCatching {
-                    historyDir.mkdirs()
-                    HistoryStore.write(job.history, pending, tmp.length(), tmp.lastModified())
-                }.onFailure { android.util.Log.w("Brushkin", "couldn't save undo history", it) }.isSuccess
-                check(tmp.renameTo(fileOf(tab))) { "couldn't replace the saved file" }
-                if (historySaved) pending.renameTo(historyFileOf(tab)) else historyFileOf(tab).delete()
-                thumbnailOf(tab).outputStream().use { job.thumbnail.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                try {
+                    tmp.outputStream().use { Ora.write(job.stack, it) }
+                    // Image and history replace their files together, so a save cut off by the app being
+                    // ended leaves the previous pair intact; the history matches the image it's written with.
+                    val historySaved = job.history != null && runCatching {
+                        historyDir.mkdirs()
+                        HistoryStore.write(job.history, pending, tmp.length(), tmp.lastModified())
+                    }.onFailure { android.util.Log.w("Brushkin", "couldn't save undo history", it) }.isSuccess
+                    check(tmp.renameTo(fileOf(tab))) { "couldn't replace the saved file" }
+                    if (historySaved) pending.renameTo(historyFileOf(tab)) else historyFileOf(tab).delete()
+                    thumbnailOf(tab).outputStream().use { job.thumbnail.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                } finally {
+                    if (tmp.exists()) tmp.delete()
+                    if (pending.exists()) pending.delete()
+                }
             }
             tab.savedVersion = job.version
         }.onFailure { android.util.Log.w("Brushkin", "autosave failed", it) }

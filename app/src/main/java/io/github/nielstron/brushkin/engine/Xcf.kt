@@ -192,8 +192,8 @@ object Xcf {
 
     private class XLayer(
         val name: String, val w: Int, val h: Int, val type: Int, var opacity: Float = 1f, var visible: Boolean = true,
-        var mode: Int = 0, var ox: Int = 0, var oy: Int = 0, var lockAlpha: Boolean = false, var applyMask: Boolean = true,
-        var linked: Boolean = false, var lockPosition: Boolean = false,
+        var mode: Int = 0, var ox: Int = 0, var oy: Int = 0, var lockAlpha: Boolean = false, var lockPixels: Boolean = false,
+        var applyMask: Boolean = true, var linked: Boolean = false, var lockPosition: Boolean = false,
         var group: Boolean = false, var path: IntArray? = null, var hierarchy: Long = 0, var mask: Long = 0, var active: Boolean = false,
         var parasites: Map<String, String> = emptyMap(), var effects: List<LayerEffect> = emptyList(),
     )
@@ -315,6 +315,7 @@ object Xcf {
                     PROP_MODE -> l.mode = r.u32()
                     PROP_OFFSETS -> { l.ox = r.u32(); l.oy = r.u32() }
                     PROP_LOCK_ALPHA -> l.lockAlpha = r.u32() != 0
+                    PROP_LOCK_CONTENT -> l.lockPixels = r.u32() != 0
                     PROP_LINKED -> l.linked = r.u32() != 0
                     PROP_LOCK_POSITION -> l.lockPosition = r.u32() != 0
                     PROP_APPLY_MASK -> l.applyMask = r.u32() != 0
@@ -336,6 +337,7 @@ object Xcf {
 
         fun pixels(l: XLayer): Triple<TiledBitmap, Map<Long, Bitmap>, android.graphics.Rect?> {
             val px = readHierarchy(r, l.hierarchy, compression, prec, l.type, colormap, base)
+            if (l.ox == 0 && l.oy == 0 && l.w == w && l.h == h) return Triple(TiledBitmap.fromPixels(px, w, h), emptyMap(), null)
             val t = Bitmap.createBitmap(l.w.coerceAtLeast(1), l.h.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
             try {
                 t.setPixels(px, 0, l.w, 0, 0, l.w, l.h)
@@ -355,6 +357,7 @@ object Xcf {
             val hier = r.ptr()
             val gray = readHierarchy(r, hier, compression, maskPrec, 2, null, 1) // grayscale channel
             for (i in gray.indices) gray[i] = gray[i] or 0xFF000000.toInt()
+            if (l.ox == 0 && l.oy == 0 && mw == w && mh == h) return TiledBitmap.fromPixels(gray, w, h, fill = MASK_WHITE)
             val bmp = Bitmap.createBitmap(mw, mh, Bitmap.Config.ARGB_8888)
             try {
                 bmp.setPixels(gray, 0, mw, 0, 0, mw, mh)
@@ -372,7 +375,8 @@ object Xcf {
             return Layer(
                 name = l.name.ifEmpty { "Layer" },
                 pixels = px, outside = outside, bounds = bounds,
-                visible = l.visible, opacity = l.opacity.coerceIn(0f, 1f), mode = mode, lockAlpha = l.lockAlpha,
+                visible = l.visible, opacity = l.opacity.coerceIn(0f, 1f), mode = mode,
+                lockAlpha = l.lockAlpha, lockPixels = l.lockPixels,
                 lockPosition = l.lockPosition, linked = l.linked,
                 mask = mask(l), maskEnabled = l.applyMask,
                 effects = l.effects, text = l.parasites[TEXT_PARASITE]?.let { TextSpec.fromJson(it) },
@@ -410,7 +414,8 @@ object Xcf {
                 val t = r.u32(); val len = r.u32(); val start = b.position()
                 when (t) {
                     PROP_END -> break
-                    PROP_OPACITY -> opacity = r.u32() / 255f
+                    PROP_OPACITY -> opacity = (r.u32() / 255f).coerceIn(0f, 1f)
+                    PROP_FLOAT_OPACITY -> opacity = b.float.coerceIn(0f, 1f)
                     PROP_VISIBLE -> visible = r.u32() != 0
                     PROP_SELECTION -> isSel = true
                     PROP_COLOR -> color = (0xFF shl 24) or ((b.get().toInt() and 0xFF) shl 16) or ((b.get().toInt() and 0xFF) shl 8) or (b.get().toInt() and 0xFF)
@@ -485,17 +490,27 @@ object Xcf {
                 0 -> ByteArray(n * bpp).also { r.b.get(it) }
                 1 -> rle(r.b, n, bpp)
                 2 -> {
-                    val len = if (next > curPtr) (next - curPtr).toInt() else r.b.remaining()
-                    val comp = ByteArray(minOf(len, r.b.remaining())); r.b.get(comp)
+                    val maxLen = if (next > curPtr) minOf(next - curPtr, r.b.remaining().toLong()).toInt() else r.b.remaining()
                     val inf = inflater!!
-                    inf.reset(); inf.setInput(comp)
+                    inf.reset()
+                    val baseOff = r.b.arrayOffset() + r.b.position()
+                    val step = 65_536
+                    var fed = minOf(maxLen, step)
+                    inf.setInput(r.b.array(), baseOff, fed)
                     val o = inflateBuf!!; val target = n * bpp
                     var off = 0
                     while (off < target && !inf.finished()) {
                         val read = inf.inflate(o, off, target - off)
-                        if (read == 0 && (inf.needsInput() || inf.needsDictionary())) break
                         off += read
+                        if (read == 0) {
+                            if (inf.needsInput() && fed < maxLen) {
+                                val chunk = minOf(maxLen - fed, step)
+                                inf.setInput(r.b.array(), baseOff + fed, chunk)
+                                fed += chunk
+                            } else break
+                        }
                     }
+                    if (off < target) o.fill(0, off, target)
                     o
                 }
                 else -> error("Unsupported compression $compression")
@@ -616,28 +631,42 @@ object Xcf {
         for (i in items.indices) { layerPtrPos[i] = out.size; out.u64(0) }
         out.u64(0) // end of layers
         // Saved channels, then the selection as GIMP's selection channel.
-        val chans: List<Triple<String, IntArray, SavedChannel?>> = stack.channels.map { Triple(it.name, it.mask.toPixels(), it) } +
-            listOfNotNull(stack.selection?.let { sel -> val bb = sel.bytes(); Triple("Selection Mask", IntArray(bb.size) { (bb[it].toInt() and 0xFF) * 0x010101 or (0xFF shl 24) }, null) })
-        val chanPtrPos = IntArray(chans.size)
-        for (i in chans.indices) { chanPtrPos[i] = out.size; out.u64(0) }
+        val chanCount = stack.channels.size + (if (stack.selection != null) 1 else 0)
+        val chanPtrPos = IntArray(chanCount)
+        for (i in 0 until chanCount) { chanPtrPos[i] = out.size; out.u64(0) }
         out.u64(0) // end of channels
         if (liveEffects) out.u64(0) // end of paths (from v018)
         items.forEachIndexed { i, it ->
             out.patch64(layerPtrPos[i], out.size.toLong())
             writeLayer(out, it.layer, it.path, stack, it.layer.id == stack.activeId, liveEffects)
         }
-        chans.forEachIndexed { i, (name, px, c) ->
-            out.patch64(chanPtrPos[i], out.size.toLong())
-            out.u32(stack.width); out.u32(stack.height); out.xstr(name)
-            out.prop(PROP_OPACITY) { u32(((c?.opacity ?: 0.5f) * 255).roundToInt()) }
-            out.prop(PROP_VISIBLE) { u32(if (c?.visible == true) 1 else 0) }
-            val col = c?.color ?: 0xFF000000.toInt()
+        var chanIdx = 0
+        for (c in stack.channels) {
+            out.patch64(chanPtrPos[chanIdx++], out.size.toLong())
+            out.u32(stack.width); out.u32(stack.height); out.xstr(c.name)
+            out.prop(PROP_OPACITY) { u32((c.opacity * 255).roundToInt()) }
+            out.prop(PROP_FLOAT_OPACITY) { f32(c.opacity) }
+            out.prop(PROP_VISIBLE) { u32(if (c.visible) 1 else 0) }
+            val col = c.color
             out.prop(PROP_COLOR) { u8((col shr 16) and 0xFF); u8((col shr 8) and 0xFF); u8(col and 0xFF) }
-            if (c == null) out.prop(PROP_SELECTION) {}
             out.u32(PROP_END); out.u32(0)
             val hp = out.size; out.u64(0)
             out.patch64(hp, out.size.toLong())
-            writeHierarchy(out, px, stack.width, stack.height, 1)
+            writeHierarchy(out, c.mask.toPixels(), stack.width, stack.height, 1)
+        }
+        stack.selection?.let { sel ->
+            out.patch64(chanPtrPos[chanIdx], out.size.toLong())
+            out.u32(stack.width); out.u32(stack.height); out.xstr("Selection Mask")
+            out.prop(PROP_OPACITY) { u32(128) }
+            out.prop(PROP_FLOAT_OPACITY) { f32(0.5f) }
+            out.prop(PROP_VISIBLE) { u32(0) }
+            out.prop(PROP_COLOR) { u8(0); u8(0); u8(0) }
+            out.prop(PROP_SELECTION) {}
+            out.u32(PROP_END); out.u32(0)
+            val hp = out.size; out.u64(0)
+            out.patch64(hp, out.size.toLong())
+            val bb = sel.bytes()
+            writeHierarchy(out, IntArray(bb.size) { (bb[it].toInt() and 0xFF) * 0x010101 or (0xFF shl 24) }, stack.width, stack.height, 1)
         }
         out.writeTo(os)
     }
@@ -674,6 +703,7 @@ object Xcf {
         out.prop(PROP_VISIBLE) { u32(if (l.visible) 1 else 0) }
         out.prop(PROP_LINKED) { u32(if (l.linked) 1 else 0) }
         if (l.lockPosition) out.prop(PROP_LOCK_POSITION) { u32(1) }
+        if (l.lockPixels) out.prop(PROP_LOCK_CONTENT) { u32(1) }
         out.prop(PROP_LOCK_ALPHA) { u32(if (l.lockAlpha) 1 else 0) }
         out.prop(PROP_APPLY_MASK) { u32(if (l.maskEnabled) 1 else 0) }
         out.prop(PROP_OFFSETS) { u32(reg.left); u32(reg.top) }
@@ -693,7 +723,7 @@ object Xcf {
         val effectPos = out.size
         if (liveEffects) repeat(live.size + 1) { out.u64(0) }
         out.patch64(hierPos, out.size.toLong())
-        val px = if (l.children != null) IntArray(lw * lh)
+        val px = if (l.children != null) null
             else if (reg == android.graphics.Rect(0, 0, s.width, s.height) && l.outside.isEmpty()) l.pixels.toPixels()
             else LayerExtent.render(l, reg).let { b ->
                 try { IntArray(lw * lh).also { b.getPixels(it, 0, lw, 0, 0, lw, lh) } } finally { b.recycle() }
@@ -752,7 +782,7 @@ object Xcf {
         out.u64(0) // no effect mask
     }
 
-    private fun writeHierarchy(out: Bytes, px: IntArray, w: Int, h: Int, bpp: Int) {
+    private fun writeHierarchy(out: Bytes, px: IntArray?, w: Int, h: Int, bpp: Int) {
         out.u32(w); out.u32(h); out.u32(bpp)
         val levelPos = out.size; out.u64(0); out.u64(0)
         out.patch64(levelPos, out.size.toLong())
@@ -766,11 +796,18 @@ object Xcf {
         try {
             for (ty in 0 until tilesY) for (tx in 0 until tilesX) {
                 val tw = minOf(64, w - tx * 64); val th = minOf(64, h - ty * 64)
-                var o = 0
-                for (y in 0 until th) for (x in 0 until tw) {
-                    val c = px[(ty * 64 + y) * w + tx * 64 + x]
-                    if (bpp == 4) { raw[o++] = (c shr 16).toByte(); raw[o++] = (c shr 8).toByte(); raw[o++] = c.toByte(); raw[o++] = (c ushr 24).toByte() }
-                    else raw[o++] = luma(c).toByte()
+                val o: Int
+                if (px == null) {
+                    o = tw * th * bpp
+                    raw.fill(0, 0, o)
+                } else {
+                    var k = 0
+                    for (y in 0 until th) for (x in 0 until tw) {
+                        val c = px[(ty * 64 + y) * w + tx * 64 + x]
+                        if (bpp == 4) { raw[k++] = (c shr 16).toByte(); raw[k++] = (c shr 8).toByte(); raw[k++] = c.toByte(); raw[k++] = (c ushr 24).toByte() }
+                        else raw[k++] = luma(c).toByte()
+                    }
+                    o = k
                 }
                 deflater.reset(); deflater.setInput(raw, 0, o); deflater.finish()
                 out.patch64(tilePos[ty * tilesX + tx], out.size.toLong())

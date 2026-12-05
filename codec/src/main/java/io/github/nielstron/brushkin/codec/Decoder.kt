@@ -8,6 +8,7 @@ import android.graphics.ImageDecoder
 import android.graphics.Matrix
 import org.aomedia.avif.android.AvifDecoder
 import java.nio.ByteBuffer
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /** Converts premultiplied pixels in place from an embedded RGB ICC profile to sRGB. False if it cannot. */
@@ -30,7 +31,7 @@ object Decoder {
     /** One frame of an [Animation], shown for [delay] milliseconds. */
     class Frame internal constructor(val delay: Int, private val pixels: IntArray, private val width: Int, private val height: Int, private val orientation: Int) {
         /** The upright frame. Frames are converted one at a time to limit memory use. */
-        fun bitmap(): Bitmap = orient(Bitmap.createBitmap(pixels, 1, width, width, height, Bitmap.Config.ARGB_8888), orientation)
+        fun bitmap(): Bitmap = orient(mutableBitmap(pixels, 1, width, height), orientation)
     }
 
     /** Every frame of a GIF or animated WebP. [loops] is 0 for forever. */
@@ -111,21 +112,24 @@ object Decoder {
                 val frames = NativeDecode.gifStill(data) ?: throw e
                 width = frames[0][0]
                 height = frames[0][1]
-                val decoded = Bitmap.createBitmap(frames[1], 1, width, width, height, Bitmap.Config.ARGB_8888)
+                val decoded = mutableBitmap(frames[1], 1, width, height)
                 val factor = scaleFactor(width, height, maxDim, maxPixels)
                 val scaled = if (factor > 1f) {
                     val targetWidth = (width / factor).toInt().coerceAtLeast(1)
                     val targetHeight = (height / factor).toInt().coerceAtLeast(1)
-                    Bitmap.createScaledBitmap(decoded, targetWidth, targetHeight, true).also {
+                    ensureMutable(Bitmap.createScaledBitmap(decoded, targetWidth, targetHeight, true).also {
                         if (it !== decoded) decoded.recycle()
-                    }
+                    })
                 } else decoded
                 return Image(scaled, width, height, metadata.metadata, metadata.warning)
             }
             if(!jpeg(data))throw e
             val pixels=NativeDecode.jpeg(data,maxDim,maxPixels)
-            val decoded=Bitmap.createBitmap(pixels,2,pixels[0],pixels[0],pixels[1],Bitmap.Config.ARGB_8888)
-            orient(decoded, metadata.orientation)
+            val decoded=mutableBitmap(pixels,4,pixels[0],pixels[1])
+            val swapsAxes = metadata.orientation in 5..8
+            val origW = if (swapsAxes) pixels[3] else pixels[2]
+            val origH = if (swapsAxes) pixels[2] else pixels[3]
+            return Image(orient(decoded, metadata.orientation), origW, origH, metadata.metadata, metadata.warning)
         }
         if (metadata.applyPngOrientation) {
             val swapsAxes = metadata.orientation in 5..8
@@ -170,6 +174,13 @@ object Decoder {
             if (swapsAxes) info.width else info.height, metadata.metadata, metadata.warning || ignoredProfile)
     }
 
+    private fun mutableBitmap(pixels: IntArray, offset: Int, width: Int, height: Int): Bitmap =
+        Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888).apply { setPixels(pixels, offset, width, 0, 0, width, height) }
+
+    private fun ensureMutable(bitmap: Bitmap): Bitmap =
+        if (bitmap.isMutable && bitmap.config == Bitmap.Config.ARGB_8888) bitmap
+        else bitmap.copy(Bitmap.Config.ARGB_8888, true).also { bitmap.recycle() }
+
     private fun orient(source: Bitmap, orientation: Int): Bitmap {
         val values=when(orientation) {
             2->floatArrayOf(-1f,0f,0f,0f,1f,0f,0f,0f,1f)
@@ -179,8 +190,8 @@ object Decoder {
             6->floatArrayOf(0f,-1f,0f,1f,0f,0f,0f,0f,1f)
             7->floatArrayOf(0f,-1f,0f,-1f,0f,0f,0f,0f,1f)
             8->floatArrayOf(0f,1f,0f,-1f,0f,0f,0f,0f,1f)
-            else->return source
+            else->return ensureMutable(source)
         }
-        return Bitmap.createBitmap(source,0,0,source.width,source.height,Matrix().apply{setValues(values)},true).also{if(it!==source)source.recycle()}
+        return ensureMutable(Bitmap.createBitmap(source,0,0,source.width,source.height,Matrix().apply{setValues(values)},true).also{if(it!==source)source.recycle()})
     }
 }

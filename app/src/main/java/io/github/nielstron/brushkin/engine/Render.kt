@@ -83,18 +83,20 @@ object Compositor {
         /** Doc units per screen pixel; mask tiles overlap by half of it so no edge pixel escapes the mask. */
         pixelSize: Float = 0f,
         hiddenId: Long = -1,
+        display: ((Layer) -> TiledBitmap)? = displayPixels,
     ) {
         val tp = tilePaint.get()!!
         tp.isFilterBitmap = filter
         tp.isAntiAlias = false
         if (floating?.wholeImage != true)
-            drawList(canvas, stack, stack.layers, visible, filter, preview, floating, pixelSize, tp, hiddenId)
+            drawList(canvas, stack, stack.layers, visible, filter, preview, floating, pixelSize, tp, hiddenId, display)
         if (floating != null && floating.targetLayerId == null) drawFloating(canvas, floating, filter)
     }
 
     private fun drawList(
         canvas: Canvas, stack: Stack, list: List<Layer>, visible: RectF?, filter: Boolean,
         preview: Preview?, floating: Floating?, pixelSize: Float, tp: Paint, hiddenId: Long = -1,
+        display: ((Layer) -> TiledBitmap)? = displayPixels,
     ) {
         val w = stack.width.toFloat(); val h = stack.height.toFloat()
         for (layer in Stack.expandPassThrough(list)) {
@@ -111,14 +113,14 @@ object Compositor {
                 canvas.saveLayer(0f, 0f, w, h, lp)
             }
             if (isGroup) {
-                drawList(canvas, stack, layer.children!!, visible, filter, preview, floating, pixelSize, tp, hiddenId)
+                drawList(canvas, stack, layer.children!!, visible, filter, preview, floating, pixelSize, tp, hiddenId, display)
             } else {
                 val isFloatTarget = floating != null && floating.targetLayerId == layer.id
                 val pixels = when {
                     // The lifted layer shows only what was left behind; the floating part is drawn on top.
                     isFloatTarget -> floating!!.remainder
                     pv != null && !pv.mask -> pv.tiles
-                    else -> displayPixels?.invoke(layer) ?: layer.pixels
+                    else -> display?.invoke(layer) ?: layer.pixels
                 }
                 if (pixels != null) {
                     if (pv != null && !pv.mask && pv.scale != 1f) drawScaled(canvas, pv, tp, pixelSize)
@@ -205,20 +207,21 @@ object Compositor {
         // Composited at twice the size and averaged down, so thin lines stay smooth.
         val zoom = if (k <= 0.5f) 2 else 1
         val lin = Bitmap.createBitmap(w * zoom, h * zoom, Bitmap.Config.RGBA_F16, true, android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.LINEAR_EXTENDED_SRGB))
-        val c = Canvas(lin)
-        c.scale(w.toFloat() * zoom / stack.width, h.toFloat() * zoom / stack.height)
-        // Tiles overlap by a pixel so their scaled edges leave no seams.
-        drawLinear(c, stack, stack.layers, RectF(0f, 0f, stack.width.toFloat(), stack.height.toFloat()), tilePad = stack.width.toFloat() / (w * zoom))
-        val srgb = Bitmap.createBitmap(w * zoom, h * zoom, Bitmap.Config.ARGB_8888)
-        Canvas(srgb).drawBitmap(lin, 0f, 0f, null)
-        lin.recycle()
+        val srgb = try {
+            val c = Canvas(lin)
+            c.scale(w.toFloat() * zoom / stack.width, h.toFloat() * zoom / stack.height)
+            drawLinear(c, stack, stack.layers, RectF(0f, 0f, stack.width.toFloat(), stack.height.toFloat()), filter = zoom * k < 1f)
+            Bitmap.createBitmap(w * zoom, h * zoom, Bitmap.Config.ARGB_8888).also { Canvas(it).drawBitmap(lin, 0f, 0f, null) }
+        } finally {
+            lin.recycle()
+        }
         if (zoom == 1) return srgb
         return Bitmap.createScaledBitmap(srgb, w, h, true).also { srgb.recycle() }
     }
 
-    private fun drawLinear(canvas: Canvas, stack: Stack, list: List<Layer>, visible: RectF, tilePad: Float = 0f) {
+    private fun drawLinear(canvas: Canvas, stack: Stack, list: List<Layer>, visible: RectF, filter: Boolean = false) {
         val w = stack.width.toFloat(); val h = stack.height.toFloat()
-        val tp = Paint().apply { isFilterBitmap = false }
+        val tp = Paint().apply { isFilterBitmap = filter }
         for (layer in Stack.expandPassThrough(list)) {
             if (!layer.visible) continue
             val mask = if (layer.masked) layer.mask else null
@@ -229,8 +232,8 @@ object Compositor {
                 layer.mode.blend?.let { lp.blendMode = it }
                 canvas.saveLayer(0f, 0f, w, h, lp)
             }
-            if (layer.isGroup) drawLinear(canvas, stack, layer.children!!, visible, tilePad)
-            else drawTiles(canvas, Effects.pixelsSync(layer), visible, tp, tilePad)
+            if (layer.isGroup) drawLinear(canvas, stack, layer.children!!, visible, filter)
+            else drawTiles(canvas, Effects.pixelsSync(layer), visible, tp)
             if (mask != null) {
                 // Mask values are coverage, not color: turn each tile into an alpha mask first so
                 // no color conversion touches them.

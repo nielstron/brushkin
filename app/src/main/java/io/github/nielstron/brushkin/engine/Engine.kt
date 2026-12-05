@@ -49,12 +49,15 @@ data class DocInfo(
     val hasSelection: Boolean = false,
     val channels: List<Triple<Long, String, Boolean>> = emptyList(),
     val floating: Boolean = false,
+    val floatingIsTransform: Boolean = false,
     val quickMask: Boolean = false,
     val name: String = "Untitled",
     /** Bumped on every document change; used to decide when to autosave. */
     val version: Long = 0,
     val exportMetadata: io.github.nielstron.brushkin.export.ExportMetadata = io.github.nielstron.brushkin.export.ExportMetadata(),
 )
+
+internal class SaveData(val stack: Stack, val version: Long, val thumbnail: Bitmap, val history: HistorySnapshot?)
 
 enum class GradientShape { LINEAR, RADIAL }
 
@@ -119,9 +122,16 @@ class Engine {
 
     private fun invalidate() = onInvalidate?.invoke()
 
+    private val displayFn: (Layer) -> TiledBitmap = { l ->
+        Effects.pixelsAsync(l, { job -> scope.launch(Dispatchers.Default) { job() } }, { invalidate() })
+    }
+
+    /** On-screen pixels of [l] with non-destructive effects, scheduled on this engine's scope. */
+    fun displayPixels(l: Layer): TiledBitmap = displayFn(l)
+
     init {
-        // Layers with non-destructive effects show their filtered pixels, computed off this thread.
-        Compositor.displayPixels = { l -> Effects.pixelsAsync(l, { job -> scope.launch(Dispatchers.Default) { job() } }, { invalidate() }) }
+        // Fallback for callers that don't pass an explicit Engine; never overwrite an active owner.
+        if (Compositor.displayPixels == null) Compositor.displayPixels = displayFn
     }
 
     fun post(block: suspend () -> Unit): Job = scope.launch {
@@ -156,7 +166,8 @@ class Engine {
 
     private fun clearTransientState() {
         previewJob?.cancel(); previewJob = null
-        proxy = null; propsBefore = null; propsLayerId = -1
+        proxy = null; filterLayer = -1; filterOnMask = false
+        propsBefore = null; propsLayerId = -1
         floating = null; preview = null; session = null
         mesh = null; cageRest = emptyList(); cageNow = emptyList(); cageWeights = null
         mergedCache = null; maskSession = null
@@ -168,6 +179,7 @@ class Engine {
         stroke?.cancel(); stroke = null
         history.clear()
         LayerBuffers.clear()
+        Effects.clear()
         clearTransientState()
         version++
         stack = s
@@ -204,6 +216,7 @@ class Engine {
 
     private fun publish(thumbsNow: Boolean = false) {
         val s = stack
+        val fl = floating
         _info.value = DocInfo(
             width = s.width, height = s.height, exportMetadata = s.exportMetadata,
             layers = buildList {
@@ -226,7 +239,8 @@ class Engine {
             undoNames = history.undoNames, redoNames = history.redoNames,
             hasSelection = s.selection != null,
             channels = s.channels.map { Triple(it.id, it.name, it.visible) },
-            floating = floating != null,
+            floating = fl != null,
+            floatingIsTransform = fl?.isTransform == true,
             quickMask = s.quickMask != null,
             name = docName,
             version = version,
@@ -241,7 +255,10 @@ class Engine {
 
     private fun signature(t: TiledBitmap): Int {
         var h = 17
-        for (b in t.tiles) h = h * 31 + System.identityHashCode(b)
+        for (i in t.tiles.indices) {
+            h = h * 31 + System.identityHashCode(t.tiles[i])
+            h = h * 31 + t.versions.get(i)
+        }
         return h
     }
 
@@ -254,8 +271,9 @@ class Engine {
             val bmp = Bitmap.createBitmap((s.width * scale).roundToInt().coerceAtLeast(1), (s.height * scale).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888)
             if (t.fill != 0) bmp.eraseColor(t.fill)
             val c = Canvas(bmp)
-            // Overlap tiles by one thumbnail pixel so downscaled tile edges don't leave seams.
-            val pad = 1f / scale
+            // Overlap opaque mask tiles by one thumbnail pixel; non-opaque layer tiles stay flush so
+            // SRC_OVER never double-blends semi-transparent seams.
+            val pad = if (t.fill != 0) 1f / scale else 0f
             val p = Paint().apply { isFilterBitmap = true }
             c.scale(scale, scale)
             for (i in t.tiles.indices) {
@@ -265,7 +283,16 @@ class Engine {
             }
             return bmp
         }
-        fun sigOf(l: Layer): Int = if (l.isGroup) l.children!!.fold(l.children.size) { a, c -> a * 31 + sigOf(c) + (if (c.visible) 1 else 0) + c.mode.ordinal } else signature(l.pixels)
+        fun sigOf(l: Layer): Int = if (l.isGroup) {
+            l.children!!.fold(l.children.size) { a, c ->
+                var h = a * 31 + sigOf(c)
+                h = h * 31 + (if (c.visible) 1 else 0)
+                h = h * 31 + c.mode.ordinal
+                h = h * 31 + (c.opacity * 255f).roundToInt()
+                h = h * 31 + (if (c.masked) signature(c.mask!!) else 0)
+                h
+            }
+        } else 31 * signature(l.pixels) + l.effects.hashCode()
         for (l in s.all) {
             val sig = sigOf(l)
             if (thumbs[l.id]?.first != sig) {
@@ -287,6 +314,7 @@ class Engine {
 
     private fun record(name: String, before: Stack, diffs: List<TileDiff> = emptyList(), extraBytes: Long = 0) {
         propsBefore = null; propsLayerId = -1
+        mergedCache = null
         version++
         history.push(HistoryEntry(name, before, stack, diffs, extraBytes))
         publish()
@@ -297,6 +325,7 @@ class Engine {
         if (floating != null) return@post
         val e = history.undo() ?: return@post
         propsBefore = null; propsLayerId = -1
+        mergedCache = null
         version++
         stack = e.before
         publish(); invalidate()
@@ -306,6 +335,7 @@ class Engine {
         if (floating != null) return@post
         val e = history.redo() ?: return@post
         propsBefore = null; propsLayerId = -1
+        mergedCache = null
         version++
         stack = e.after
         publish(); invalidate()
@@ -319,6 +349,7 @@ class Engine {
         while (history.undoNames.size < undoCount) { val e = history.redo() ?: break; stack = e.after; moved = true }
         if (!moved) return@post
         propsBefore = null; propsLayerId = -1
+        mergedCache = null
         version++
         publish(); invalidate()
     }
@@ -401,7 +432,7 @@ class Engine {
         val qm = s.quickMask
         if (qm == null && layer.isGroup) { onMessage?.invoke("Layer groups can't be painted on. Pick a layer."); return }
         if (qm == null && layer.lockPixels) { onMessage?.invoke("The active layer's pixels are locked"); return }
-        val sel = if (!respectSelection) clipSelection(s.copy(selection = null),layer) else if (qm == null) clipSelection(s, layer) else s.selection
+        val sel = if (!respectSelection) clipSelection(s.copy(selection = null), layer) else if (qm == null) clipSelection(s, layer) else s.selection
         val r = Rect(0, 0, s.width, s.height)
         if (region != null && !r.intersect(region)) return
         if (sel != null && !r.intersect(sel.bounds)) return
@@ -409,28 +440,41 @@ class Engine {
         val onMask = target !== layer.pixels
         val session = TileEditSession(target)
         val scratch = Bitmap.createBitmap(TILE, TILE, Bitmap.Config.ARGB_8888)
-        val sc = Canvas(scratch)
-        val comp = Paint().apply {
-            alpha = (opacity * 255).roundToInt()
-            when {
-                // Masks: everything becomes gray; clearing paints black.
-                onMask -> colorFilter = if (eraser) android.graphics.ColorMatrixColorFilter(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f))
-                    else android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
-                eraser -> xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
-                layer.lockAlpha -> xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
-                mode.blend != null -> blendMode = mode.blend
+        try {
+            val sc = Canvas(scratch)
+            val comp = Paint().apply {
+                alpha = (opacity * 255).roundToInt()
+                when {
+                    // Masks: everything becomes gray; clearing paints black.
+                    onMask -> colorFilter = if (eraser) android.graphics.ColorMatrixColorFilter(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 1f, 0f))
+                        else android.graphics.ColorMatrixColorFilter(android.graphics.ColorMatrix().apply { setSaturation(0f) })
+                    eraser -> xfermode = PorterDuffXfermode(PorterDuff.Mode.DST_OUT)
+                    layer.lockAlpha -> xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_ATOP)
+                    mode.blend != null -> blendMode = mode.blend
+                }
             }
+            target.forTilesIn(r) { i ->
+                val txInt = target.tileX(i); val tyInt = target.tileY(i)
+                val tw = minOf(TILE, target.width - txInt); val th = minOf(TILE, target.height - tyInt)
+                val tx = txInt.toFloat(); val ty = tyInt.toFloat()
+                scratch.eraseColor(0)
+                sc.save()
+                sc.clipRect(0, 0, tw, th)
+                sc.translate(-tx, -ty)
+                draw(sc)
+                sc.restore()
+                if (sel != null) MaskOps.apply(sc, sel.mask, -tx, -ty)
+                LinearTile.composite(session.writable(i), session.original(i), target.fill) { lc ->
+                    lc.save()
+                    lc.clipRect(0, 0, tw, th)
+                    lc.drawBitmap(scratch, 0f, 0f, comp)
+                    lc.restore()
+                }
+                target.touched(i)
+            }
+        } finally {
+            scratch.recycle()
         }
-        val c = Canvas()
-        target.forTilesIn(r) { i ->
-            val tx = target.tileX(i).toFloat(); val ty = target.tileY(i).toFloat()
-            scratch.eraseColor(0)
-            sc.save(); sc.translate(-tx, -ty); draw(sc); sc.restore()
-            if (sel != null) MaskOps.apply(sc, sel.mask, -tx, -ty)
-            LinearTile.composite(session.writable(i), session.original(i), target.fill) { lc -> lc.drawBitmap(scratch, 0f, 0f, comp) }
-            target.touched(i)
-        }
-        c.setBitmap(null)
         val changes = session.finish()
         if (changes.isNotEmpty()) {
             if (layer.text != null && !onMask) stack = dropText(stack, stack.find(layer.id))
@@ -446,11 +490,15 @@ class Engine {
         val selection = stack.selection ?: run { onMessage?.invoke("Make a selection first"); return@post }
         val paint = Paint().apply {
             this.color = color; isAntiAlias = antialias
-            if (width != null) { style = Paint.Style.STROKE; strokeWidth = width; strokeJoin = Paint.Join.ROUND }
-            if (pattern != null) shader = android.graphics.BitmapShader(pattern,Shader.TileMode.REPEAT,Shader.TileMode.REPEAT)
+            if (width != null) { style = Paint.Style.STROKE; strokeWidth = width; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND }
+            if (pattern != null) shader = android.graphics.BitmapShader(pattern, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT)
         }
-        paintRegion(if (width == null) "Fill Selection Outline" else "Stroke Selection",null,1f,LayerMode.NORMAL,respectSelection = width == null) {
-            if (width == null) it.drawPaint(paint) else it.drawPath(selection.outline,paint)
+        val region = if (width == null) null else Rect(selection.bounds).apply {
+            val pad = kotlin.math.ceil(width / 2.0).toInt() + 2
+            inset(-pad, -pad)
+        }
+        paintRegion(if (width == null) "Fill Selection Outline" else "Stroke Selection", region, 1f, LayerMode.NORMAL, respectSelection = width == null) {
+            if (width == null) it.drawPaint(paint) else it.drawPath(selection.outline, paint)
         }
     }
 
@@ -466,7 +514,10 @@ class Engine {
         val bmp = Bitmap.createBitmap(b.width(), b.height(), Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
         c.translate(-b.left.toFloat(), -b.top.toFloat())
-        if (merged) c.drawBitmap(Compositor.flatten(s, region = b), b.left.toFloat(), b.top.toFloat(), null) else Compositor.drawTiles(c, l.pixels, null, null)
+        if (merged) {
+            val flat = Compositor.flatten(s, region = b)
+            try { c.drawBitmap(flat, b.left.toFloat(), b.top.toFloat(), null) } finally { flat.recycle() }
+        } else Compositor.drawTiles(c, l.pixels, null, null)
         s.selection?.let { MaskOps.apply(c, it.mask, 0f, 0f) }
         Triple(bmp, Rect(b), android.util.Size(s.width, s.height))
     }
@@ -510,11 +561,13 @@ class Engine {
     fun pickColor(x: Int, y: Int, merged: Boolean, cb: (Int) -> Unit) = post {
         val s = stack
         if (x !in 0 until s.width || y !in 0 until s.height) return@post
-        val bmp = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888)
-        val c = Canvas(bmp)
-        c.translate(-x.toFloat(), -y.toFloat())
-        val px = if (merged) Compositor.flatten(s, region = Rect(x, y, x + 1, y + 1)).getPixel(0, 0)
-        else { s.active?.let { Compositor.drawTiles(c, it.pixels, null, null) }; bmp.getPixel(0, 0) }
+        val px = if (merged) {
+            val flat = Compositor.flatten(s, region = Rect(x, y, x + 1, y + 1))
+            try { flat.getPixel(0, 0) } finally { flat.recycle() }
+        } else {
+            val t = s.active?.pixels
+            if (t == null) 0 else t.tiles[t.index(x / TILE, y / TILE)]?.getPixel(x % TILE, y % TILE) ?: t.fill
+        }
         if (Color.alpha(px) > 0) withContext(Dispatchers.Main) { cb(px or 0xFF000000.toInt()) }
     }
 
@@ -530,12 +583,14 @@ class Engine {
     fun fuzzySelect(x: Int, y: Int, threshold: Int, mode: SelectMode, byColor: Boolean, sampleMerged: Boolean) = post {
         val s = stack
         busy("Selecting") {
-            val src = if (sampleMerged) Compositor.flatten(s).let { b -> IntArray(s.width * s.height).also { b.getPixels(it, 0, s.width, 0, 0, s.width, s.height) } }
-            else s.active?.pixels?.toPixels() ?: return@busy
+            val src = if (sampleMerged) Compositor.flatten(s).let { b ->
+                try { IntArray(s.width * s.height).also { b.getPixels(it, 0, s.width, 0, 0, s.width, s.height) } } finally { b.recycle() }
+            } else s.active?.pixels?.toPixels() ?: return@busy
             val mask = floodFill(src, s.width, s.height, x, y, threshold, contiguous = !byColor)
             val mb = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ALPHA_8)
             Selection.writeMaskBytes(mb, mask, s.width, s.height)
-            stack = s.copy(selection = Selection.combineMask(s.selection, mb, mode))
+            val combined = Selection.combineMask(s.selection, mb, mode).also { if (it?.mask !== mb) mb.recycle() }
+            stack = s.copy(selection = combined)
             record(if (byColor) "Select by Color" else "Fuzzy Select", s)
         }
     }
@@ -552,10 +607,15 @@ class Engine {
         val ms = maskSession
         if (session != 0L && ms != null && ms.first == session && ms.second == version) history.dropLast()?.let { s = it.before }
         val small = Bitmap.createBitmap(mw, mh, Bitmap.Config.ALPHA_8)
-        Selection.writeMaskBytes(small, bytes, mw, mh)
         val full = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ALPHA_8)
-        Canvas(full).drawBitmap(small, null, Rect(0, 0, s.width, s.height), Paint().apply { isFilterBitmap = true })
-        stack = s.copy(selection = Selection.combineMask(s.selection, full, mode))
+        try {
+            Selection.writeMaskBytes(small, bytes, mw, mh)
+            Canvas(full).drawBitmap(small, null, Rect(0, 0, s.width, s.height), Paint().apply { isFilterBitmap = true })
+        } finally {
+            small.recycle()
+        }
+        val combined = Selection.combineMask(s.selection, full, mode).also { if (it?.mask !== full) full.recycle() }
+        stack = s.copy(selection = combined)
         record(name, s)
         maskSession = if (session != 0L) session to version else null
     }
@@ -566,7 +626,7 @@ class Engine {
     private fun mergedPixels(s: Stack): IntArray {
         mergedCache?.let { (v, px) -> if (v == version && px.size == s.width * s.height) return px }
         val b = Compositor.flatten(s)
-        val px = IntArray(s.width * s.height).also { b.getPixels(it, 0, s.width, 0, 0, s.width, s.height) }
+        val px = try { IntArray(s.width * s.height).also { b.getPixels(it, 0, s.width, 0, 0, s.width, s.height) } } finally { b.recycle() }
         mergedCache = version to px
         return px
     }
@@ -579,25 +639,33 @@ class Engine {
 
     private fun transformMask(mk: TiledBitmap, m: Matrix, w: Int, h: Int): TiledBitmap {
         val dst = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        if (mk.fill != 0) dst.eraseColor(mk.fill)
-        Canvas(dst).drawBitmap(mk.toBitmap(), m, Paint().apply { isFilterBitmap = true })
-        return TiledBitmap.fromBitmap(dst, fill = mk.fill)
+        try {
+            if (mk.fill != 0) dst.eraseColor(mk.fill)
+            val src = mk.toBitmap()
+            try { Canvas(dst).drawBitmap(src, m, Paint().apply { isFilterBitmap = true }) } finally { src.recycle() }
+            return TiledBitmap.fromBitmap(dst, fill = mk.fill)
+        } finally {
+            dst.recycle()
+        }
     }
 
     // ---------------------------------------------------------------- non-destructive effects
 
     /** Ends a filter preview by adding the filter as a layer effect instead of changing pixels. */
     fun filterAsEffect(e: LayerEffect) = post {
+        val targetId = filterLayer
+        filterLayer = -1; filterOnMask = false
         previewJob?.cancel(); proxy = null; preview = null
         val s = stack
-        val l = s.find(filterLayer) ?: return@post
-        if (filterOnMask) { onMessage?.invoke("Effects apply to layer pixels, not masks"); invalidate(); return@post }
+        val l = s.find(targetId) ?: run { invalidate(); return@post }
+        if (l.drawable !== l.pixels) { onMessage?.invoke("Effects apply to layer pixels, not masks"); invalidate(); return@post }
         stack = s.replace(l.copy(effects = l.effects + e))
         record("Add ${e.name} Effect", s)
     }
 
     /** Adds [e] as an effect to every layer (not groups), as one undo step. */
     fun addEffectToAll(e: LayerEffect) = post {
+        filterLayer = -1; filterOnMask = false
         previewJob?.cancel(); proxy = null; preview = null
         val s = stack
         var next = s
@@ -608,8 +676,10 @@ class Engine {
 
     /** Applies [f] to the pixels of every unlocked layer (within the selection), as one undo step. */
     fun filterApplyAll(f: Filter, afterEffects: Boolean = false) = post {
+        filterLayer = -1; filterOnMask = false
         previewJob?.cancel(); proxy = null
         val s = stack
+        val v = version
         try { busy(f.name) {
             val targets = s.all.filter { !it.isGroup && !it.lockPixels }
             val outputs = withContext(Dispatchers.Default) {
@@ -617,13 +687,13 @@ class Engine {
                     l to applyFilterBanded(if (afterEffects) Effects.pixelsSync(l) else l.pixels, f, clipSelection(s, l)?.mask, persistent = !afterEffects)
                 }
             }
-            if (stack !== s) { preview = null; invalidate(); return@busy }
+            if (stack !== s || version != v || stroke != null) { preview = null; invalidate(); return@busy }
             val diffs = ArrayList<TileDiff>()
             var next = s
             for ((l, out) in outputs) {
                 if (afterEffects) next = next.replace(next.find(l.id)!!.copy(effects = emptyList()))
                 val changes = HashMap<Int, Pair<Bitmap?, Bitmap?>>()
-                for (i in out.tiles.indices) { val a = l.pixels.tiles[i]; val b = out.tiles[i]; if (a !== b) changes[i] = a to b; l.pixels.tiles[i] = b }
+                for (i in out.tiles.indices) { val a = l.pixels.tiles[i]; val b = out.tiles[i]; if (a !== b) { changes[i] = a to b; l.pixels.tiles[i] = b; l.pixels.touched(i) } }
                 diffs.add(TileDiff(l.pixels, changes))
                 // Filtered text is pixels now.
                 if (l.text != null) next = next.replace(next.find(l.id)!!.copy(text = null))
@@ -644,11 +714,12 @@ class Engine {
     /** Bakes the effects into the pixels (GIMP's "Merge Filters"). */
     fun mergeEffects(layerId: Long) = post {
         val s = stack
+        val v = version
         val l = s.find(layerId) ?: return@post
         if (l.effects.isEmpty()) return@post
         busy("Merging effects") {
             val out = withContext(Dispatchers.Default) { Effects.pixelsSync(l) }
-            if (stack !== s) return@busy
+            if (stack !== s || version != v || stroke != null) return@busy
             stack = s.replace(l.copy(effects = emptyList()))
             replaceLayerPixels(s, l, out.copy(), "Merge Effects")
         }
@@ -659,8 +730,11 @@ class Engine {
     /** The selection, intersected with the layer's boundary when it's smaller than the canvas. */
     private fun clipSelection(s: Stack, l: Layer): Selection? {
         val b = l.bounds ?: return s.selection
+        val sel = s.selection
+        if (sel != null && b.contains(sel.bounds)) return sel
+        if (sel != null && !Rect.intersects(b, sel.bounds)) return null
         val p = Path().apply { addRect(RectF(b), Path.Direction.CW) }
-        return Selection.combine(s.selection, p, s.width, s.height, if (s.selection == null) SelectMode.REPLACE else SelectMode.INTERSECT, false, 0f)
+        return Selection.combine(sel, p, s.width, s.height, if (sel == null) SelectMode.REPLACE else SelectMode.INTERSECT, false, 0f)
     }
 
     /** Layer ▸ Layer Boundary Size: clip the layer to [r] (image coordinates). */
@@ -723,7 +797,8 @@ class Engine {
         val px = ch.mask.toPixels()
         val mb = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ALPHA_8)
         Selection.writeMaskBytes(mb, ByteArray(px.size) { (px[it] and 0xFF).toByte() }, s.width, s.height)
-        stack = s.copy(selection = Selection.combineMask(s.selection, mb, mode))
+        val combined = Selection.combineMask(s.selection, mb, mode).also { if (it?.mask !== mb) mb.recycle() }
+        stack = s.copy(selection = combined)
         record("Channel to Selection", s)
     }
 
@@ -766,12 +841,7 @@ class Engine {
         val s = stack
         val sel = s.selection ?: return@post
         busy("Border") {
-            val b = Selection.blurBytes(sel.bytes(), s.width, s.height, radius * 2)
-            // Grown minus shrunk: inside the blur's transition zone.
-            for (i in b.indices) {
-                val v = b[i].toInt() and 0xFF
-                b[i] = (if (v in 9..246) 255 else 0).toByte()
-            }
+            val b = Selection.modifyBytes(sel.bytes(), s.width, s.height, radius, 0)
             stack = s.copy(selection = Selection.fromBytes(b, s.width, s.height)); record("Border", s)
         }
     }
@@ -791,12 +861,9 @@ class Engine {
         val s = stack
         val sel = s.selection ?: return@post
         busy(name) {
-            val blurred = Selection.blurBytes(sel.bytes(), s.width, s.height, radius * 2)
-            if (kind != 0) for (i in blurred.indices) {
-                val v = blurred[i].toInt() and 0xFF
-                blurred[i] = (if (kind > 0) (if (v > 8) 255 else 0) else (if (v > 247) 255 else 0)).toByte()
-            }
-            stack = s.copy(selection = Selection.fromBytes(blurred, s.width, s.height)); record(name, s)
+            val out = if (kind == 0) Selection.blurBytes(sel.bytes(), s.width, s.height, radius * 2)
+                else Selection.modifyBytes(sel.bytes(), s.width, s.height, radius, kind)
+            stack = s.copy(selection = Selection.fromBytes(out, s.width, s.height)); record(name, s)
         }
     }
 
@@ -806,8 +873,9 @@ class Engine {
         val px = l.pixels.toPixels()
         val b = ByteArray(px.size) { (px[it] ushr 24).toByte() }
         val mask = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ALPHA_8)
-        Selection.writeMaskBytes(mask,b,s.width,s.height)
-        stack = s.copy(selection = Selection.combineMask(s.selection,mask,mode)); record("Alpha to Selection", s)
+        Selection.writeMaskBytes(mask, b, s.width, s.height)
+        val combined = Selection.combineMask(s.selection, mask, mode).also { if (it?.mask !== mask) mask.recycle() }
+        stack = s.copy(selection = combined); record("Alpha to Selection", s)
     }
 
     // ---------------------------------------------------------------- layers
@@ -848,7 +916,12 @@ class Engine {
         val newActive = if (removed.find(s.activeId) != null) s.activeId else leaves.last().id
         stack = removed.copy(activeId = newActive)
         // Undo brings the layer back; its buffer is then rebuilt on the next filter.
-        s.find(id)?.let { l -> Stack.flatten(listOf(l)).forEach { LayerBuffers.release(it.pixels); it.mask?.let(LayerBuffers::release) } }
+        s.find(id)?.let { l ->
+            Stack.flatten(listOf(l)).forEach {
+                LayerBuffers.release(it.pixels); Effects.release(it.pixels)
+                it.mask?.let(LayerBuffers::release)
+            }
+        }
         record("Delete Layer", s)
     }
 
@@ -962,22 +1035,24 @@ class Engine {
 
     fun resizeLayerToSelection() = post {
         val bounds = stack.selection?.bounds ?: run { onMessage?.invoke("Make a selection first"); return@post }
-        setLayerBoundary(Rect(bounds)).join()
+        setLayerBoundary(stack, Rect(bounds))
     }
 
     fun sharpenSelection() = post {
         val s = stack
         val selection = s.selection ?: return@post
-        val bytes = selection.bytes().map { if ((it.toInt() and 255) >= 128) 255.toByte() else 0.toByte() }.toByteArray()
-        stack = s.copy(selection = Selection.fromBytes(bytes,s.width,s.height))
-        record("Sharpen Selection",s)
+        val src = selection.bytes()
+        val bytes = ByteArray(src.size) { if ((src[it].toInt() and 255) >= 128) 255.toByte() else 0.toByte() }
+        stack = s.copy(selection = Selection.fromBytes(bytes, s.width, s.height))
+        record("Sharpen Selection", s)
     }
 
     fun flatten() = post {
         val s = stack
         busy("Flattening") {
             val bmp = Compositor.flatten(s, Color.WHITE)
-            val l = Layer(name = "Background", pixels = TiledBitmap.fromBitmap(bmp))
+            val px = try { TiledBitmap.fromBitmap(bmp) } finally { bmp.recycle() }
+            val l = Layer(name = "Background", pixels = px)
             stack = s.copy(layers = listOf(l), activeId = l.id)
             record("Flatten Image", s, extraBytes = s.width.toLong() * s.height * 4)
         }
@@ -992,6 +1067,7 @@ class Engine {
      */
     fun processActive(name: String, clipToSelection: Boolean = true, op: suspend (Bitmap, ByteArray?, (Float) -> Unit) -> Bitmap) = post {
         val s = stack
+        val v = version
         val l = s.active ?: return@post
         if (l.isGroup) { onMessage?.invoke("This works on layers, not groups. Pick a layer."); return@post }
         if (l.drawable !== l.pixels) { onMessage?.invoke("This works on the layer, not its mask"); return@post }
@@ -1001,15 +1077,23 @@ class Engine {
             val original = l.pixels.copy()
             val src = original.toBitmap()
             val sel = clipSelection(s, l)?.let { Selection.maskBytes(it.mask, w, h) }
-            val out = withContext(Dispatchers.Default) {
-                val res = op(src, sel) { p -> _progress.value = p }
-                val px = IntArray(w * h).also { res.getPixels(it, 0, w, 0, 0, w, h) }
-                if (clipToSelection && sel != null) {
-                    val before = original.toPixels()
-                    maskBlend(before, px, sel, w, h).takeUnless { it.contentEquals(before) }
-                } else px.takeUnless(original::samePixels)
+            val out = try {
+                withContext(Dispatchers.Default) {
+                    val res = op(src, sel) { p -> _progress.value = p }
+                    try {
+                        val px = IntArray(w * h).also { res.getPixels(it, 0, w, 0, 0, w, h) }
+                        if (clipToSelection && sel != null) {
+                            val before = original.toPixels()
+                            maskBlend(before, px, sel, w, h).takeUnless { it.contentEquals(before) }
+                        } else px.takeUnless(original::samePixels)
+                    } finally {
+                        if (res !== src) res.recycle()
+                    }
+                }
+            } finally {
+                src.recycle()
             }
-            if (stack !== s) {
+            if (stack !== s || version != v || stroke != null) {
                 onMessage?.invoke("The image changed while running $name; try again")
                 return@busy
             }
@@ -1028,18 +1112,23 @@ class Engine {
      */
     fun upscaleImage(factor: Int, name: String, upscaler: suspend (Bitmap, (Float) -> Unit) -> Bitmap) = post {
         val s = stack
+        val v = version
         val nw = s.width * factor; val nh = s.height * factor
         val leaves = s.all.filter { !it.isGroup && it.text == null && it.outside.isEmpty() && it.bounds == null && !it.pixels.isEmpty() }
         busy(name, cancellable = true) {
             val replaced = HashMap<Long, TiledBitmap>()
             leaves.forEachIndexed { i, l ->
-                val big = withContext(Dispatchers.Default) {
-                    upscaler(l.pixels.toBitmap()) { p -> _progress.value = (i + p) / leaves.size }
+                val srcBmp = l.pixels.toBitmap()
+                val big = try {
+                    withContext(Dispatchers.Default) {
+                        upscaler(srcBmp) { p -> _progress.value = (i + p) / leaves.size }
+                    }
+                } finally {
+                    if (srcBmp.isRecycled.not()) srcBmp.recycle()
                 }
-                replaced[l.id] = TiledBitmap.fromBitmap(big)
-                big.recycle()
+                replaced[l.id] = try { TiledBitmap.fromBitmap(big) } finally { if (!big.isRecycled) big.recycle() }
             }
-            if (stack !== s) { onMessage?.invoke("The image changed while upscaling; try again"); return@busy }
+            if (stack !== s || version != v || stroke != null) { onMessage?.invoke("The image changed while upscaling; try again"); return@busy }
             transformAll(name, nw, nh, Matrix().apply { setScale(factor.toFloat(), factor.toFloat()) }, replace = replaced)
         }
     }
@@ -1047,12 +1136,7 @@ class Engine {
     private fun transformAll(name: String, newW: Int, newH: Int, m: Matrix, cropSelection: Boolean = true, replace: Map<Long, TiledBitmap> = emptyMap()) {
         val s = stack
         val p = Paint().apply { isFilterBitmap = true }
-        fun xf(t: TiledBitmap): TiledBitmap {
-            val dst = Bitmap.createBitmap(newW, newH, Bitmap.Config.ARGB_8888)
-            if (t.fill != 0) dst.eraseColor(t.fill)
-            Canvas(dst).drawBitmap(t.toBitmap(), m, p)
-            return TiledBitmap.fromBitmap(dst, fill = t.fill)
-        }
+        fun xf(t: TiledBitmap): TiledBitmap = transformMask(t, m, newW, newH)
         val layers = Stack.mapTree(s.layers) { original ->
             val l = original.copy(text = original.text?.transformedBy(m))
             if (l.isGroup) l.copy(pixels = TiledBitmap(newW, newH), mask = l.mask?.let { xf(it) })
@@ -1067,7 +1151,7 @@ class Engine {
         val sel = if (!cropSelection) null else s.selection?.let { sel ->
             val dst = Bitmap.createBitmap(newW, newH, Bitmap.Config.ALPHA_8)
             Canvas(dst).drawBitmap(sel.mask, m, p)
-            Selection.fromMask(dst)
+            Selection.fromMask(dst).also { if (it == null) dst.recycle() }
         }
         // Guides follow the image (a quarter turn makes vertical guides horizontal).
         val guides = s.guides.mapNotNull { g ->
@@ -1158,13 +1242,25 @@ class Engine {
         if (l.lockPixels) { onMessage?.invoke("The active layer's pixels are locked"); return@post }
         if (l.lockPosition) { onMessage?.invoke("The active layer's position is locked"); return@post }
         val t = l.drawable
+        val m = Matrix().apply { if (horizontal) setScale(-1f, 1f, s.width / 2f, 0f) else setScale(1f, -1f, 0f, s.height / 2f) }
+        if (t === l.pixels && l.text == null && (l.outside.isNotEmpty() || l.bounds != null || l.mask != null)) {
+            val (px, outside) = LayerExtent.transform(l, m, s.width, s.height)
+            val bounds = l.bounds?.let { m.mapBoundary(it) }?.takeIf { it != Rect(0, 0, s.width, s.height) }
+            val clipped = bounds?.let { LayerExtent.clipTo(px, it) } ?: px
+            val updated = l.copy(outside = outside, bounds = bounds, mask = l.mask?.let { transformMask(it, m, s.width, s.height) })
+            stack = s.replace(updated)
+            replaceTiles(s, t, clipped, "Flip Layer")
+            return@post
+        }
         val dst = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ARGB_8888)
         try {
             if (t.fill != 0) dst.eraseColor(t.fill)
-            val m = Matrix().apply { if (horizontal) setScale(-1f, 1f, s.width / 2f, 0f) else setScale(1f, -1f, 0f, s.height / 2f) }
             val src = t.toBitmap()
             try { Canvas(dst).drawBitmap(src, m, null) } finally { src.recycle() }
-            if (t === l.pixels && l.text != null) stack = s.replace(l.copy(text = l.text.transformedBy(m)))
+            if (t === l.pixels && l.text != null) {
+                val bounds = l.bounds?.let { m.mapBoundary(it) }?.takeIf { it != Rect(0, 0, s.width, s.height) }
+                stack = s.replace(l.copy(text = l.text.transformedBy(m), bounds = bounds, mask = l.mask?.let { transformMask(it, m, s.width, s.height) }))
+            }
             replaceTiles(s, t, TiledBitmap.fromBitmap(dst, fill = t.fill), "Flip Layer")
         } finally {
             dst.recycle()
@@ -1178,8 +1274,7 @@ class Engine {
         val changes = HashMap<Int, Pair<Bitmap?, Bitmap?>>()
         for (i in px.tiles.indices) {
             val a = target.tiles[i]; val b = px.tiles[i]
-            if (a !== b) changes[i] = a to b
-            target.tiles[i] = b
+            if (a !== b) { changes[i] = a to b; target.tiles[i] = b; target.touched(i) }
         }
         record(name, before, listOf(TileDiff(target, changes)))
     }
@@ -1271,9 +1366,16 @@ class Engine {
             return@post
         }
         busy("Applying mask") {
-            val sub = Stack(s.width, s.height, listOf(l.copy(opacity = 1f, mode = LayerMode.NORMAL, visible = true, maskEnabled = true)), l.id)
+            // Exclude live effects so they aren't baked into pixels AND kept in l.effects (double-applied).
+            val sub = Stack(s.width, s.height, listOf(l.copy(opacity = 1f, mode = LayerMode.NORMAL, visible = true, maskEnabled = true, effects = emptyList())), l.id)
             val bmp = Compositor.flatten(sub)
-            stack = s.replace(l.copy(pixels = TiledBitmap.fromBitmap(bmp), mask = null, editMask = false))
+            val tiles = try { TiledBitmap.fromBitmap(bmp) } finally { bmp.recycle() }
+            var updated = l.copy(pixels = tiles, mask = null, editMask = false)
+            if (updated.text != null) {
+                onMessage?.invoke("“${l.name}” is now a pixel layer")
+                updated = updated.copy(text = null)
+            }
+            stack = s.replace(updated)
             record("Apply Layer Mask", s, extraBytes = s.width.toLong() * s.height * 4)
         }
     }
@@ -1282,6 +1384,7 @@ class Engine {
         val s = stack
         val l = s.active ?: return@post
         if (l.mask == null) return@post
+        LayerBuffers.release(l.mask)
         stack = s.replace(l.copy(mask = null, editMask = false))
         record("Delete Layer Mask", s)
     }
@@ -1299,9 +1402,10 @@ class Engine {
         val s = stack
         val m = s.active?.mask ?: return@post
         val px = m.toPixels()
-        val mask = Bitmap.createBitmap(s.width,s.height,Bitmap.Config.ALPHA_8)
-        Selection.writeMaskBytes(mask,ByteArray(px.size) { luma(px[it]).toByte() },s.width,s.height)
-        stack = s.copy(selection = Selection.combineMask(s.selection,mask,mode))
+        val mask = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ALPHA_8)
+        Selection.writeMaskBytes(mask, ByteArray(px.size) { luma(px[it]).toByte() }, s.width, s.height)
+        val combined = Selection.combineMask(s.selection, mask, mode).also { if (it?.mask !== mask) mask.recycle() }
+        stack = s.copy(selection = combined)
         record("Mask to Selection", s)
     }
 
@@ -1326,41 +1430,48 @@ class Engine {
     }
 
     private fun filterBeginInternal(allLayers: Boolean, asEffect: Boolean) = post {
+        previewJob?.cancel(); previewJob = null
+        proxy = null; preview = null; filterLayer = -1; filterOnMask = false
         val s = stack
+        val v = version
         val l = s.active ?: return@post
-        if (l.isGroup) { onMessage?.invoke("Filters apply to layers, not groups. Pick a layer."); return@post }
+        if (l.isGroup) { onMessage?.invoke("Filters apply to layers, not groups. Pick a layer."); invalidate(); return@post }
         val onMask = !allLayers && l.drawable !== l.pixels
-        if (!allLayers && !asEffect && !onMask && l.lockPixels) { onMessage?.invoke("The active layer's pixels are locked"); return@post }
-        previewJob?.cancel(); proxy = null
-        filterOnMask = onMask
-        filterLayer = l.id
+        if (!allLayers && !asEffect && !onMask && l.lockPixels) { onMessage?.invoke("The active layer's pixels are locked"); invalidate(); return@post }
         val k = minOf(1f, PREVIEW_MAX / maxOf(s.width, s.height).toFloat())
         val pw = (s.width * k).roundToInt().coerceAtLeast(1); val ph = (s.height * k).roundToInt().coerceAtLeast(1)
-        val small = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
-        val c = Canvas(small)
-        c.scale(pw / s.width.toFloat(), ph / s.height.toFloat())
-        val source = if (filterOnMask) l.drawable else if (asEffect) busy("Preparing effect preview") {
+        val source = if (onMask) l.drawable else if (asEffect) busy("Preparing effect preview") {
             withContext(Dispatchers.Default) { Effects.pixelsSync(l) }
         } else l.pixels
-        if (source.fill != 0) small.eraseColor(source.fill)
-        Compositor.drawTiles(c, source, null, Paint().apply { isFilterBitmap = true }, pad = 1f / k)
-        val px = if (k == 1f) source.toPixels() else IntArray(pw * ph).also { small.getPixels(it, 0, pw, 0, 0, pw, ph) }
-        val mask = s.selection?.let { sel ->
-            val m = Bitmap.createScaledBitmap(sel.mask, pw, ph, true)
-            Selection.maskBytes(m, pw, ph)
-        }
+        if (stack !== s || version != v) return@post
         fun proxyOf(t: TiledBitmap): IntArray {
             if (k == 1f) return t.toPixels()
             val b = Bitmap.createBitmap(pw, ph, Bitmap.Config.ARGB_8888)
-            val cc = Canvas(b); cc.scale(pw / s.width.toFloat(), ph / s.height.toFloat())
-            Compositor.drawTiles(cc, t, null, Paint().apply { isFilterBitmap = true }, pad = 1f / k)
-            return IntArray(pw * ph).also { b.getPixels(it, 0, pw, 0, 0, pw, ph) }
+            return try {
+                if (t.fill != 0) b.eraseColor(t.fill)
+                val cc = Canvas(b); cc.scale(pw / s.width.toFloat(), ph / s.height.toFloat())
+                Compositor.drawTiles(cc, t, null, Paint().apply { isFilterBitmap = true }, pad = if (t.fill != 0) 1f / k else 0f)
+                IntArray(pw * ph).also { b.getPixels(it, 0, pw, 0, 0, pw, ph) }
+            } finally {
+                b.recycle()
+            }
+        }
+        val px = proxyOf(source)
+        val mask = s.selection?.let { sel ->
+            if (sel.mask.width == pw && sel.mask.height == ph) Selection.maskBytes(sel.mask, pw, ph)
+            else {
+                val m = Bitmap.createScaledBitmap(sel.mask, pw, ph, true)
+                try { Selection.maskBytes(m, pw, ph) } finally { if (m !== sel.mask) m.recycle() }
+            }
         }
         val otherLayers = if (!allLayers) emptyList() else s.all.filter { !it.isGroup && it.id != l.id && (asEffect || !it.lockPixels) }
         val others = otherLayers.map { layer ->
             val pixels = if (asEffect) withContext(Dispatchers.Default) { Effects.pixelsSync(layer) } else layer.pixels
             layer.id to proxyOf(pixels)
         }
+        if (stack !== s || version != v) return@post
+        filterOnMask = onMask
+        filterLayer = l.id
         val remaining = if (asEffect || filterOnMask) emptyMap() else
             (listOf(l) + otherLayers).associate { layer -> layer.id to layer.effects.filter { it.visible } }
         proxy = Proxy(px, pw, ph, k, mask, others, remaining)
@@ -1422,33 +1533,38 @@ class Engine {
     fun filterPreview(f: Filter) { previewRequests.value = f }
 
     fun filterApply(f: Filter, afterEffects: Boolean = false) = post {
+        val targetId = filterLayer
+        val onMask = filterOnMask
+        filterLayer = -1; filterOnMask = false
         previewJob?.cancel()
         proxy = null
         val s = stack
-        val l = s.find(filterLayer) ?: return@post
-        if (!filterOnMask && l.lockPixels) {
+        val v = version
+        val l = s.find(targetId) ?: run { preview = null; invalidate(); return@post }
+        if (!onMask && l.lockPixels) {
             preview = null; invalidate()
             onMessage?.invoke("The active layer's pixels are locked")
             return@post
         }
-        val target = if (filterOnMask && l.mask != null) l.mask else l.pixels
+        val target = if (onMask && l.mask != null) l.mask else l.pixels
         try { busy(f.name) {
             // Process in horizontal bands (overlapping by the filter's reach) so even very large
             // images never need more than a few band-sized arrays on the Java heap.
             val out = withContext(Dispatchers.Default) {
-                val source = if (afterEffects && !filterOnMask) Effects.pixelsSync(l) else target
+                val source = if (afterEffects && !onMask) Effects.pixelsSync(l) else target
                 // The layer's own pixels keep a GEGL buffer for the next filter (LayerBuffers).
                 applyFilterBanded(source, f, clipSelection(s, l)?.mask, persistent = source === target)
             }
-            if (stack !== s) { preview = null; invalidate(); return@busy }
+            if (stack !== s || version != v || stroke != null) { preview = null; invalidate(); return@busy }
             preview = null
-            if (afterEffects && !filterOnMask) stack = stack.replace(l.copy(effects = emptyList()))
-            if (!filterOnMask && l.text != null) stack = dropText(stack, stack.find(l.id))
+            if (afterEffects && !onMask) stack = stack.replace(l.copy(effects = emptyList()))
+            if (!onMask && l.text != null) stack = dropText(stack, stack.find(l.id))
             replaceTiles(s, target, out, f.name)
         } } catch (e: Exception) { applyFailed(f.name, e) }
     }
 
     fun filterCancel() = post {
+        filterLayer = -1; filterOnMask = false
         previewJob?.cancel()
         proxy = null; preview = null
         invalidate()
@@ -1556,9 +1672,9 @@ class Engine {
         if (l.isGroup) { onMessage?.invoke("Transform a layer, not a group"); return }
         if (l.lockPosition) { onMessage?.invoke("“${l.name}” has its position locked"); return }
         val sel = s.selection
+        if (sel != null && l.lockPixels) { onMessage?.invoke("“${l.name}” has its pixels locked"); return }
         if (sel == null) {
             // Lift just the layer's content, so the handles hug what's actually on it.
-            if (l.lockPosition) { onMessage?.invoke("“${l.name}” has its position locked"); return }
             val b = LayerExtent.bounds(l) ?: run { onMessage?.invoke("“${l.name}” is empty"); return }
             val lifted = Bitmap.createBitmap(b.width(), b.height(), Bitmap.Config.ARGB_8888)
             val c = Canvas(lifted); c.translate(-b.left.toFloat(), -b.top.toFloat())
@@ -1569,11 +1685,16 @@ class Engine {
             val full = l.pixels.toBitmap()
             val b = sel.bounds
             val lifted = Bitmap.createBitmap(b.width(), b.height(), Bitmap.Config.ARGB_8888)
-            val c = Canvas(lifted)
-            c.drawBitmap(full, -b.left.toFloat(), -b.top.toFloat(), null)
-            MaskOps.apply(c, sel.mask, -b.left.toFloat(), -b.top.toFloat())
-            MaskOps.apply(Canvas(full), sel.mask, 0f, 0f, PorterDuff.Mode.DST_OUT)
-            floating = Floating(lifted, Matrix().apply { setTranslate(b.left.toFloat(), b.top.toFloat()) }, l.id, l.name, remainder = TiledBitmap.fromBitmap(full))
+            val rem = try {
+                val c = Canvas(lifted)
+                c.drawBitmap(full, -b.left.toFloat(), -b.top.toFloat(), null)
+                MaskOps.apply(c, sel.mask, -b.left.toFloat(), -b.top.toFloat())
+                MaskOps.apply(Canvas(full), sel.mask, 0f, 0f, PorterDuff.Mode.DST_OUT)
+                TiledBitmap.fromBitmap(full)
+            } finally {
+                full.recycle()
+            }
+            floating = Floating(lifted, Matrix().apply { setTranslate(b.left.toFloat(), b.top.toFloat()) }, l.id, l.name, remainder = rem)
         }
         publish(); invalidate()
     }
@@ -1590,9 +1711,15 @@ class Engine {
     private val meshSeq = java.util.concurrent.atomic.AtomicInteger()
 
     fun meshBegin(cage: Boolean) = post {
-        floating = null
+        if (floating != null && floating?.isTransform == false) commitFloatingNow() else floating = null
+        val activeLayer = stack.active
+        if (activeLayer != null && activeLayer.lockPixels) {
+            onMessage?.invoke("The active layer's pixels are locked")
+            publish(); invalidate()
+            return@post
+        }
         liftNow()
-        val f = floating ?: return@post
+        val f = floating ?: run { publish(); invalidate(); return@post }
         val v = FloatArray(9); f.matrix.getValues(v)
         val ox = v[2]; val oy = v[5]
         val w = f.bitmap.width; val h = f.bitmap.height
@@ -1606,12 +1733,25 @@ class Engine {
     private fun meshRender() {
         val m = mesh ?: return
         var minX = Float.MAX_VALUE; var minY = Float.MAX_VALUE; var maxX = -Float.MAX_VALUE; var maxY = -Float.MAX_VALUE
-        for (k in m.verts.indices step 2) { minX = minOf(minX, m.verts[k]); maxX = maxOf(maxX, m.verts[k]); minY = minOf(minY, m.verts[k + 1]); maxY = maxOf(maxY, m.verts[k + 1]) }
-        val ow = (maxX - minX).toInt().coerceIn(1, 16384); val oh = (maxY - minY).toInt().coerceIn(1, 16384)
+        for (k in m.verts.indices step 2) {
+            val vx = m.verts[k]; val vy = m.verts[k + 1]
+            if (!vx.isFinite() || !vy.isFinite()) return
+            minX = minOf(minX, vx); maxX = maxOf(maxX, vx); minY = minOf(minY, vy); maxY = maxOf(maxY, vy)
+        }
+        val spanW = (maxX - minX).coerceAtLeast(1f); val spanH = (maxY - minY).coerceAtLeast(1f)
+        val maxSide = 4096f
+        val scale = minOf(1f, maxSide / maxOf(spanW, spanH))
+        val ow = (spanW * scale).roundToInt().coerceIn(1, 4096); val oh = (spanH * scale).roundToInt().coerceIn(1, 4096)
         val out = Bitmap.createBitmap(ow, oh, Bitmap.Config.ARGB_8888)
-        val c = Canvas(out); c.translate(-minX, -minY)
+        val c = Canvas(out)
+        if (scale != 1f) c.scale(scale, scale)
+        c.translate(-minX, -minY)
         c.drawBitmapMesh(m.src, m.gw, m.gh, m.verts, 0, null, 0, Paint(Paint.FILTER_BITMAP_FLAG or Paint.ANTI_ALIAS_FLAG))
-        floating = Floating(out, Matrix().apply { setTranslate(minX, minY) }, m.target, m.name, remainder = m.remainder, deformed = true)
+        val placement = Matrix().apply {
+            if (scale != 1f) setScale(spanW / ow, spanH / oh)
+            postTranslate(minX, minY)
+        }
+        floating = Floating(out, placement, m.target, m.name, remainder = m.remainder, deformed = true)
         invalidate()
     }
 
@@ -1661,27 +1801,37 @@ class Engine {
 
     /** Mean value coordinates of (x, y) in [poly], or null when outside (outside doesn't move). */
     private fun meanValue(poly: List<android.graphics.PointF>, x: Float, y: Float): FloatArray? {
+        val n = poly.size
+        if (n < 3) return null
+        val dx = FloatArray(n) { poly[it].x - x }; val dy = FloatArray(n) { poly[it].y - y }
+        val r = FloatArray(n) { kotlin.math.hypot(dx[it], dy[it]) }
+        // Vertex coincidence: exact weight 1 at that cage vertex.
+        for (i in 0 until n) if (r[i] < 1e-4f) return FloatArray(n) { if (it == i) 1f else 0f }
+        // Segment coincidence: linear interpolation along the boundary edge (avoids tan(pi/2) blow-up).
+        val tanHalf = FloatArray(n)
+        for (i in 0 until n) {
+            val k = (i + 1) % n
+            val cross = dx[i] * dy[k] - dy[i] * dx[k]
+            val dot = dx[i] * dx[k] + dy[i] * dy[k]
+            val denom = r[i] * r[k] + dot
+            if (denom <= 1e-5f * r[i] * r[k]) {
+                val t = r[i] / (r[i] + r[k])
+                return FloatArray(n) { when (it) { i -> 1f - t; k -> t; else -> 0f } }
+            }
+            tanHalf[i] = cross / denom
+        }
         var inside = false
-        var j = poly.size - 1
-        for (i in poly.indices) {
+        var j = n - 1
+        for (i in 0 until n) {
             val a = poly[i]; val b = poly[j]
             if ((a.y > y) != (b.y > y) && x < (b.x - a.x) * (y - a.y) / (b.y - a.y) + a.x) inside = !inside
             j = i
         }
         if (!inside) return null
-        val n = poly.size
         val w = FloatArray(n)
-        val dx = FloatArray(n) { poly[it].x - x }; val dy = FloatArray(n) { poly[it].y - y }
-        val r = FloatArray(n) { kotlin.math.hypot(dx[it], dy[it]).coerceAtLeast(1e-4f) }
-        fun tanHalf(i: Int): Float {
-            val k = (i + 1) % n
-            val cross = dx[i] * dy[k] - dy[i] * dx[k]; val dot = dx[i] * dx[k] + dy[i] * dy[k]
-            val ang = kotlin.math.atan2(cross, dot)
-            return kotlin.math.tan(ang / 2)
-        }
         var sum = 0f
-        for (i in 0 until n) { w[i] = (tanHalf((i - 1 + n) % n) + tanHalf(i)) / r[i]; sum += w[i] }
-        if (kotlin.math.abs(sum) < 1e-8f) return null
+        for (i in 0 until n) { w[i] = (tanHalf[(i - 1 + n) % n] + tanHalf[i]) / r[i]; sum += w[i] }
+        if (!sum.isFinite() || kotlin.math.abs(sum) < 1e-8f) return null
         for (i in 0 until n) w[i] /= sum
         return w
     }
@@ -1697,16 +1847,29 @@ class Engine {
             onMessage?.invoke("“${l.name}” has its position locked")
             return@post
         }
-        val b = l.pixels.contentBounds() ?: return@post
+        val b = (if (l.text != null) l.pixels.contentBounds() else LayerExtent.bounds(l)) ?: return@post
         val dx = when (h) { 0 -> -b.left; 1 -> (s.width - b.width()) / 2 - b.left; 2 -> s.width - b.right; else -> 0 }
         val dy = when (v) { 0 -> -b.top; 1 -> (s.height - b.height()) / 2 - b.top; 2 -> s.height - b.bottom; else -> 0 }
         if (dx == 0 && dy == 0) return@post
-        val out = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ARGB_8888)
         val m = Matrix().apply { setTranslate(dx.toFloat(), dy.toFloat()) }
-        val c = Canvas(out); c.concat(m)
-        Compositor.drawTiles(c, l.pixels, null, null)
-        if (l.text != null) stack = s.replace(l.copy(text = l.text.transformedBy(m)))
-        replaceLayerPixels(s, l, TiledBitmap.fromBitmap(out), "Align Layer")
+        if (l.text == null && (l.outside.isNotEmpty() || l.bounds != null || l.mask != null)) {
+            val (px, outside) = LayerExtent.transform(l, m, s.width, s.height)
+            val bounds = l.bounds?.let { m.mapBoundary(it) }?.takeIf { it != Rect(0, 0, s.width, s.height) }
+            val clipped = bounds?.let { LayerExtent.clipTo(px, it) } ?: px
+            stack = s.replace(l.copy(outside = outside, bounds = bounds, mask = l.mask?.let { transformMask(it, m, s.width, s.height) }))
+            replaceLayerPixels(s, l, clipped, "Align Layer")
+            return@post
+        }
+        val out = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ARGB_8888)
+        val tiles = try {
+            val c = Canvas(out); c.concat(m)
+            Compositor.drawTiles(c, l.pixels, null, null)
+            TiledBitmap.fromBitmap(out)
+        } finally {
+            out.recycle()
+        }
+        if (l.text != null) stack = s.replace(l.copy(text = l.text.transformedBy(m), mask = l.mask?.let { transformMask(it, m, s.width, s.height) }))
+        replaceLayerPixels(s, l, tiles, "Align Layer")
     }
 
     fun commitFloating(matrix: Matrix, name: String = "Transform") = post {
@@ -1744,8 +1907,6 @@ class Engine {
             return
         }
         busy("Applying") {
-            val out = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ARGB_8888)
-            val c = Canvas(out)
             val target = f.targetLayerId?.let { id -> s.find(id) }?.let { layer ->
                 val lifted = f.liftedMask
                 if (lifted == null) layer else layer.copy(mask = transformMask(lifted.tiles, lifted.matrix(f.matrix), s.width, s.height))
@@ -1763,36 +1924,45 @@ class Engine {
                 record(name, s, extraBytes = s.width.toLong() * s.height * 4)
                 return@busy
             }
-            if (target != null) {
-                val fp = Paint().apply { isFilterBitmap = true }
-                f.remainder?.let { Compositor.drawTiles(c, it, null, null) }
-                c.drawBitmap(f.bitmap, f.matrix, fp)
-                floating = null
-                val ss = session?.takeIf { it.bitmap === f.bitmap }
-                // In a direct-transform series the selection, too, is moved from where it started.
-                val moved = if (ss != null) f.selectionMoved(s.copy(selection = ss.selection)) else f.selectionMoved(s)
-                // What lands beyond the canvas is kept (layers can be larger than the image).
-                val keepOld = f.remainder != null
-                val area = RectF(0f, 0f, f.bitmap.width.toFloat(), f.bitmap.height.toFloat()).also { f.matrix.mapRect(it) }.let { val r = Rect(); it.roundOut(r); r }
-                val fresh = LayerExtent.outsideTiles(area, s.width, s.height) { cc ->
-                    if (keepOld) for ((k, t) in target.outside) cc.drawBitmap(t, LayerExtent.cx(k) * TILE.toFloat(), LayerExtent.cy(k) * TILE.toFloat(), null)
-                    cc.drawBitmap(f.bitmap, f.matrix, fp)
+            val out = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ARGB_8888)
+            try {
+                val c = Canvas(out)
+                if (target != null) {
+                    val keepOld = f.remainder != null
+                    if (keepOld) target.bounds?.let { c.clipRect(it) }
+                    val fp = Paint().apply { isFilterBitmap = true }
+                    f.remainder?.let { Compositor.drawTiles(c, it, null, null) }
+                    c.drawBitmap(f.bitmap, f.matrix, fp)
+                    floating = null
+                    val ss = session?.takeIf { it.bitmap === f.bitmap }
+                    // In a direct-transform series the selection, too, is moved from where it started.
+                    val moved = if (ss != null) f.selectionMoved(s.copy(selection = ss.selection)) else f.selectionMoved(s)
+                    // What lands beyond the canvas is kept (layers can be larger than the image).
+                    val delta = Matrix().also { f.initial.invert(it); it.postConcat(f.matrix) }
+                    val bounds = if (keepOld) target.bounds else target.bounds?.let { delta.mapBoundary(it) }
+                    val area = RectF(0f, 0f, f.bitmap.width.toFloat(), f.bitmap.height.toFloat()).also { f.matrix.mapRect(it) }.let { val r = Rect(); it.roundOut(r); r }
+                    val clippedArea = if (keepOld && bounds != null) Rect(area).apply { if (!intersect(bounds)) setEmpty() } else area
+                    val fresh = if (clippedArea.isEmpty) emptyMap() else LayerExtent.outsideTiles(clippedArea, s.width, s.height) { cc ->
+                        if (keepOld && bounds != null) cc.clipRect(bounds)
+                        if (keepOld) for ((k, t) in target.outside) cc.drawBitmap(t, LayerExtent.cx(k) * TILE.toFloat(), LayerExtent.cy(k) * TILE.toFloat(), null)
+                        cc.drawBitmap(f.bitmap, f.matrix, fp)
+                    }
+                    val outside = (if (keepOld) target.outside else emptyMap()) + fresh
+                    val layer = target.copy(outside = outside, bounds = bounds, text = null)
+                    stack = s.copy(selection = moved).replaceTransformedLayer(layer, delta, moveLinked = !keepOld)
+                    val newPixels = TiledBitmap.fromBitmap(out).let { px -> if (!keepOld && bounds != null) LayerExtent.clipTo(px, bounds) else px }
+                    replaceLayerPixels(s, target, newPixels, name)
+                    if (ss != null) { ss.matrix.set(f.matrix); ss.version = version }
+                } else {
+                    c.drawBitmap(f.bitmap, f.matrix, Paint().apply { isFilterBitmap = true; isAntiAlias = true })
+                    floating = null
+                    val spec = f.text?.withMatrix(f.matrix)
+                    val l = Layer(name = uniqueName(spec?.let { textName(it) } ?: f.name), pixels = if (spec != null) spec.renderLayer(s.width, s.height) else TiledBitmap.fromBitmap(out), text = spec)
+                    stack = s.insertAbove(s.activeId, l).copy(activeId = l.id)
+                    record("Insert ${f.name}", s, extraBytes = 0)
                 }
-                val outside = (if (keepOld) target.outside else emptyMap()) + fresh
-                // A layer boundary moves with the layer.
-                val delta = Matrix().also { f.initial.invert(it); it.postConcat(f.matrix) }
-                val bounds = if (keepOld) target.bounds else target.bounds?.let { delta.mapBoundary(it) }
-                val layer = target.copy(outside = outside, bounds = bounds, text = null)
-                stack = s.copy(selection = moved).replaceTransformedLayer(layer, delta, moveLinked = !keepOld)
-                replaceLayerPixels(s, target, TiledBitmap.fromBitmap(out), name)
-                if (ss != null) { ss.matrix.set(f.matrix); ss.version = version }
-            } else {
-                c.drawBitmap(f.bitmap, f.matrix, Paint().apply { isFilterBitmap = true; isAntiAlias = true })
-                floating = null
-                val spec = f.text?.withMatrix(f.matrix)
-                val l = Layer(name = uniqueName(spec?.let { textName(it) } ?: f.name), pixels = if (spec != null) spec.renderLayer(s.width, s.height) else TiledBitmap.fromBitmap(out), text = spec)
-                stack = s.insertAbove(s.activeId, l).copy(activeId = l.id)
-                record("Insert ${f.name}", s, extraBytes = 0)
+            } finally {
+                out.recycle()
             }
         }
     }
@@ -1828,7 +1998,7 @@ class Engine {
         val m = Matrix(matrix); m.preTranslate(-sel.bounds.left.toFloat(), -sel.bounds.top.toFloat())
         val dst = Bitmap.createBitmap(s.width, s.height, Bitmap.Config.ALPHA_8)
         Canvas(dst).drawBitmap(sel.mask, m, Paint().apply { isFilterBitmap = true })
-        return Selection.fromMask(dst)
+        return Selection.fromMask(dst).also { if (it == null) dst.recycle() }
     }
 
     fun cancelFloating() = post {
@@ -1866,20 +2036,27 @@ class Engine {
         val sel = s.selection ?: return@withContext null
         val b = sel.bounds
         val out = Bitmap.createBitmap(b.width(), b.height(), Bitmap.Config.ARGB_8888)
-        Canvas(out).apply {
-            translate(-b.left.toFloat(), -b.top.toFloat())
-            drawBitmap(Compositor.flatten(s, region = b), b.left.toFloat(), b.top.toFloat(), null)
-            MaskOps.apply(this, sel.mask, 0f, 0f)
+        val flat = Compositor.flatten(s, region = b)
+        try {
+            Canvas(out).apply {
+                translate(-b.left.toFloat(), -b.top.toFloat())
+                drawBitmap(flat, b.left.toFloat(), b.top.toFloat(), null)
+                MaskOps.apply(this, sel.mask, 0f, 0f)
+            }
+        } finally {
+            flat.recycle()
         }
         val k = maxSide / maxOf(b.width(), b.height()).toFloat()
         if (k >= 1f) return@withContext out to Rect(b)
         Bitmap.createScaledBitmap(out, maxOf(1, (b.width() * k).roundToInt()), maxOf(1, (b.height() * k).roundToInt()), true).also { out.recycle() } to Rect(b)
     }
 
+    private fun copyStackSnapshot(s: Stack): Stack =
+        s.copy(layers = Stack.mapTree(s.layers) { it.copy(pixels = it.pixels.copy(), mask = it.mask?.copy()) })
+
     suspend fun snapshot(parked: ParkedDocument? = null): Stack = withContext(dispatcher) {
         // Tiles are copy-on-write, so a shallow copy of each layer's tile array is a consistent snapshot.
-        val s = parked?.stack ?: stack
-        s.copy(layers = Stack.mapTree(s.layers) { it.copy(pixels = it.pixels.copy(), mask = it.mask?.copy()) })
+        copyStackSnapshot(parked?.stack ?: stack)
     }
 
     /** The undo state to save for the current document or [parked]; null if there's none. */
@@ -1887,8 +2064,24 @@ class Engine {
         if (parked != null) HistoryStore.capture(parked.stack, parked.history, parked.version) else HistoryStore.capture(stack, history, version)
     }
 
+    /** Atomically captures snapshot, version, thumbnail and history on the engine thread. */
+    internal suspend fun captureSaveData(maxDim: Int, parked: ParkedDocument? = null, skipVersion: Long = Long.MIN_VALUE): SaveData? = withContext(dispatcher) {
+        val curVersion = parked?.version ?: version
+        if (curVersion == skipVersion) return@withContext null
+        val src = parked?.stack ?: stack
+        val snap = copyStackSnapshot(src)
+        val hist = if (parked != null) HistoryStore.capture(parked.stack, parked.history, parked.version)
+            else HistoryStore.capture(stack, history, version)
+        val thumb = Compositor.thumbnail(snap, maxDim)
+        SaveData(snap, curVersion, thumb, hist)
+    }
+
     /** A small picture of the current document, or of [parked], at most [maxDim] pixels across. */
     suspend fun thumbnail(maxDim: Int, parked: ParkedDocument? = null): Bitmap = withContext(dispatcher) { Compositor.thumbnail(parked?.stack ?: stack, maxDim) }
 
-    fun shutdown() { scope.coroutineContext[Job]?.cancel(); executor.shutdown() }
+    fun shutdown() {
+        if (Compositor.displayPixels === displayFn) Compositor.displayPixels = null
+        scope.coroutineContext[Job]?.cancel()
+        executor.shutdown()
+    }
 }

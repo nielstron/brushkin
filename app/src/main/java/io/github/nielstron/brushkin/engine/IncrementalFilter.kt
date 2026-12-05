@@ -46,17 +46,19 @@ internal class GeglIncremental(width: Int, height: Int, operation: String, param
             val r=minOf(x+w,tx+TILE); val b=minOf(y+h,ty+TILE)
             val n=(r-l)*(b-t)
             NativeGegl.readSession(handle,l,t,r-l,b-t,scratch)
-            val tile=TiledBitmap.copyTile(result.tiles[i])
+            val old=result.tiles[i]
+            val scratchEmpty=(0 until n).none { (scratch[it] ushr 24) != 0 }
+            if (old == null && scratchEmpty) return@forTilesIn
+            val tile=TiledBitmap.copyTile(old)
             tile.setPixels(scratch,0,r-l,l-tx,t-ty,r-l,b-t)
             // Some operations (notably recursive Gaussian blur) invalidate entire rows/columns.
             // Keep identical output tiles so the next effect still sees only actual changes.
-            val old=result.tiles[i]
             if (old != null && old.sameAs(tile)) {
                 tile.recycle()
             } else {
                 // A visible pixel in the new part means the tile isn't empty; only otherwise
                 // read the whole tile back.
-                var empty=(0 until n).none { (scratch[it] ushr 24) != 0 }
+                var empty=scratchEmpty
                 if (empty) {
                     tile.getPixels(check,0,TILE,0,0,TILE,TILE)
                     empty=TiledBitmap.isFill(check,0)

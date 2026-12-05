@@ -35,13 +35,33 @@ object Ora {
             val guides = if (stack.guides.isEmpty()) "" else " brushkin-guides=\"${stack.guides.joinToString(" ") { (if (it.vertical) "v" else "h") + it.pos }}\""
             xml.append("<image version=\"0.0.5\" w=\"${stack.width}\" h=\"${stack.height}\"$guides>\n<stack>\n")
             var n = 0
+            fun writePngEntry(entryName: String, bmp: Bitmap) {
+                zip.setLevel(java.util.zip.Deflater.NO_COMPRESSION)
+                try {
+                    zip.putNextEntry(ZipEntry(entryName))
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, zip)
+                    zip.closeEntry()
+                } finally {
+                    zip.setLevel(java.util.zip.Deflater.DEFAULT_COMPRESSION)
+                }
+            }
             // stack.xml lists items top-most first; groups are nested <stack> elements.
             fun emit(list: List<Layer>) {
                 for (l in list.asReversed()) {
                     val common = "name=\"${esc(l.name)}\" opacity=\"${l.opacity}\" visibility=\"${if (l.visible) "visible" else "hidden"}\" composite-op=\"${l.mode.oraName}\"" +
                         (if (l.id == stack.activeId) " selected=\"true\"" else "")
                     if (l.isGroup) {
-                        xml.append("<stack $common isolation=\"${if (l.mode == LayerMode.PASS_THROUGH) "auto" else "isolate"}\">\n")
+                        val gm = l.mask
+                        val gMaskIndex = if (gm != null) n++ else -1
+                        xml.append("<stack $common isolation=\"${if (l.mode == LayerMode.PASS_THROUGH) "auto" else "isolate"}\"")
+                        if (l.lockPosition) xml.append(" brushkin-lock-position=\"true\"")
+                        if (l.linked) xml.append(" brushkin-linked=\"true\"")
+                        if (gm != null) xml.append(" brushkin-mask=\"data/group${gMaskIndex}_mask.png\" brushkin-mask-enabled=\"${l.maskEnabled}\"")
+                        xml.append(">\n")
+                        if (gm != null) {
+                            val mb = gm.toBitmap()
+                            try { writePngEntry("data/group${gMaskIndex}_mask.png", mb) } finally { mb.recycle() }
+                        }
                         emit(l.children!!)
                         xml.append("</stack>\n")
                         continue
@@ -53,6 +73,7 @@ object Ora {
                     val whole = reg == android.graphics.Rect(0, 0, stack.width, stack.height) && l.outside.isEmpty()
                     xml.append("<layer $common src=\"$src\" x=\"${reg.left}\" y=\"${reg.top}\"")
                     if (l.lockPosition) xml.append(" brushkin-lock-position=\"true\"")
+                    if (l.lockPixels) xml.append(" brushkin-lock-pixels=\"true\"")
                     if (l.linked) xml.append(" brushkin-linked=\"true\"")
                     if (l.lockAlpha) xml.append(" alpha-preserve=\"true\"")
                     l.text?.let { xml.append(" brushkin-text=\"${esc(it.toJson())}\"") }
@@ -64,15 +85,11 @@ object Ora {
                         l.effects.asReversed().forEach { xml.append(filterXml(it)) } // top-most (last applied) first, like layers
                         xml.append("</layer>\n")
                     }
-                    zip.putNextEntry(ZipEntry(src))
                     val lb = if (whole) l.pixels.toBitmap() else LayerExtent.render(l, reg)
-                    try { lb.compress(Bitmap.CompressFormat.PNG, 100, zip) } finally { lb.recycle() }
-                    zip.closeEntry()
+                    try { writePngEntry(src, lb) } finally { lb.recycle() }
                     if (m != null) {
-                        zip.putNextEntry(ZipEntry("data/layer${i}_mask.png"))
                         val mb = m.toBitmap()
-                        try { mb.compress(Bitmap.CompressFormat.PNG, 100, zip) } finally { mb.recycle() }
-                        zip.closeEntry()
+                        try { writePngEntry("data/layer${i}_mask.png", mb) } finally { mb.recycle() }
                     }
                 }
             }
@@ -81,11 +98,10 @@ object Ora {
             // Saved channels (an extension other OpenRaster apps skip).
             for ((k, ch) in stack.channels.withIndex()) {
                 val src = "data/channel$k.png"
-                xml.append("<brushkin-channel name=\"${esc(ch.name)}\" src=\"$src\" color=\"#%08X\" opacity=\"${ch.opacity}\" visible=\"${ch.visible}\"/>\n".format(ch.color))
-                zip.putNextEntry(ZipEntry(src))
+                val colorHex = "#%08X".format(java.util.Locale.ROOT, ch.color)
+                xml.append("<brushkin-channel name=\"${esc(ch.name)}\" src=\"$src\" color=\"$colorHex\" opacity=\"${ch.opacity}\" visible=\"${ch.visible}\"/>\n")
                 val cb = ch.mask.toBitmap()
-                try { cb.compress(Bitmap.CompressFormat.PNG, 100, zip) } finally { cb.recycle() }
-                zip.closeEntry()
+                try { writePngEntry(src, cb) } finally { cb.recycle() }
             }
             xml.append("</image>\n")
             zip.putNextEntry(ZipEntry("stack.xml")); zip.write(xml.toString().toByteArray()); zip.closeEntry()
@@ -94,11 +110,11 @@ object Ora {
 
             val merged = Compositor.flatten(stack)
             try {
-                zip.putNextEntry(ZipEntry("mergedimage.png")); merged.compress(Bitmap.CompressFormat.PNG, 100, zip); zip.closeEntry()
+                writePngEntry("mergedimage.png", merged)
                 val ts = minOf(256f / stack.width, 256f / stack.height, 1f)
                 val thumb = Bitmap.createScaledBitmap(merged, (stack.width * ts).toInt().coerceAtLeast(1), (stack.height * ts).toInt().coerceAtLeast(1), true)
                 try {
-                    zip.putNextEntry(ZipEntry("Thumbnails/thumbnail.png")); thumb.compress(Bitmap.CompressFormat.PNG, 100, zip); zip.closeEntry()
+                    writePngEntry("Thumbnails/thumbnail.png", thumb)
                 } finally {
                     if (thumb !== merged) thumb.recycle()
                 }
@@ -113,7 +129,9 @@ object Ora {
         ZipInputStream(input).use { zip ->
             while (true) {
                 val e = zip.nextEntry ?: break
-                if (!e.isDirectory) files[e.name] = zip.readBytes()
+                if (!e.isDirectory && e.name != "mergedimage.png" && !e.name.startsWith("Thumbnails/")) {
+                    files[e.name] = zip.readBytes()
+                }
             }
         }
         val xml = files["stack.xml"] ?: error("Not an OpenRaster file")
@@ -133,6 +151,10 @@ object Ora {
         val filterParams = ArrayList<Pair<String, String>>()
         fun attrs(): Map<String, String> = (0 until parser.attributeCount).associate { parser.getAttributeName(it) to parser.getAttributeValue(it) }
         fun common(a: Map<String, String>) = Triple(a["visibility"] != "hidden", a["opacity"]?.toFloatOrNull() ?: 1f, LayerMode.fromOra(a["composite-op"]))
+        fun decodeMask(a: Map<String, String>): TiledBitmap? = a["brushkin-mask"]?.let { files.remove(it) }
+            ?.let { BitmapFactory.decodeByteArray(it, 0, it.size, opts) }
+            // Masks are stored canvas-sized at the origin, whatever the layer's extent.
+            ?.let { mb -> try { TiledBitmap.fromBitmap(mb, w, h, 0, 0, fill = MASK_WHITE) } finally { mb.recycle() } }
         while (parser.next() != XmlPullParser.END_DOCUMENT) {
             when (parser.eventType) {
                 XmlPullParser.START_TAG -> when (parser.name) {
@@ -166,14 +188,13 @@ object Ora {
                         val l = Layer(
                             name = a["name"] ?: "Layer",
                             pixels = px, outside = outside, bounds = bounds,
-                            lockPosition = a["brushkin-lock-position"] == "true", linked = a["brushkin-linked"] == "true",
+                            lockPosition = a["brushkin-lock-position"] == "true",
+                            lockPixels = a["brushkin-lock-pixels"] == "true",
+                            linked = a["brushkin-linked"] == "true",
                             effects = a["brushkin-effects"]?.let { runCatching { LayerEffect.listFromJson(it) }.getOrNull() } ?: emptyList(),
                             visible = vis, opacity = op, mode = mode,
                             lockAlpha = a["alpha-preserve"] == "true",
-                            mask = a["brushkin-mask"]?.let { files.remove(it) }
-                                ?.let { BitmapFactory.decodeByteArray(it, 0, it.size, opts) }
-                                // Masks are stored canvas-sized at the origin, whatever the layer's extent.
-                                ?.let { mb -> try { TiledBitmap.fromBitmap(mb, w, h, 0, 0, fill = MASK_WHITE) } finally { mb.recycle() } },
+                            mask = decodeMask(a),
                             maskEnabled = a["brushkin-mask-enabled"] != "false",
                             text = a["brushkin-text"]?.let { TextSpec.fromJson(it) },
                         )
@@ -199,7 +220,15 @@ object Ora {
                     if (open.isEmpty()) root = ArrayList(children)
                     else {
                         val (vis, op, mode) = common(a)
-                        val g = Layer(name = a["name"] ?: "Layer Group", pixels = TiledBitmap(w, h), visible = vis, opacity = op, mode = if (a["isolation"] == "auto") LayerMode.PASS_THROUGH else mode, children = children)
+                        val g = Layer(
+                            name = a["name"] ?: "Layer Group", pixels = TiledBitmap(w, h),
+                            visible = vis, opacity = op, mode = if (a["isolation"] == "auto") LayerMode.PASS_THROUGH else mode,
+                            children = children,
+                            lockPosition = a["brushkin-lock-position"] == "true",
+                            linked = a["brushkin-linked"] == "true",
+                            mask = decodeMask(a),
+                            maskEnabled = a["brushkin-mask-enabled"] != "false",
+                        )
                         if (a["selected"] == "true") activeId = g.id
                         open.last().second.add(g)
                     }

@@ -10,39 +10,44 @@ import java.util.Locale
  * Only emoji the system font can draw are offered.
  */
 object EmojiSearch {
-    class Entry(val emoji: String, val name: String, val words: List<String>)
+    class Entry(val emoji: String, val name: String, val nameWords: List<String>, val words: List<String>)
+
+    private val WORD_SPLIT_REGEX = Regex("[^\\p{L}\\p{N}]+")
 
     @Volatile private var index: List<Entry>? = null
     @Volatile private var indexLang: String? = null
 
-    private fun split(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+    private fun split(s: String) = s.lowercase().split(WORD_SPLIT_REGEX).filter { it.isNotEmpty() }
 
     /** Loads the index (call off the UI thread). */
     fun index(ctx: Context): List<Entry> {
         val lang = Locale.getDefault().language
         index?.let { if (indexLang == lang) return it }
-        val langs = listOf("en", lang).distinct().filter { l -> runCatching { ctx.assets.open("emoji/$l.tsv").close() }.isSuccess }
-        // Merge names/keywords of all loaded languages per emoji, keeping CLDR's order.
-        val names = LinkedHashMap<String, String>()
-        val words = HashMap<String, MutableSet<String>>()
-        for (l in langs) ctx.assets.open("emoji/$l.tsv").bufferedReader().useLines { lines ->
-            for (line in lines) {
-                val f = line.split('\t'); if (f.size < 3) continue
-                val e = f[0]
-                if (l == lang || e !in names) names[e] = f[1]
-                words.getOrPut(e) { HashSet() }.addAll(split(f[1] + " " + f[2].replace('|', ' ')))
+        synchronized(this) {
+            index?.let { if (indexLang == lang) return it }
+            val langs = listOf("en", lang).distinct().filter { l -> runCatching { ctx.assets.open("emoji/$l.tsv").close() }.isSuccess }
+            // Merge names/keywords of all loaded languages per emoji, keeping CLDR's order.
+            val names = LinkedHashMap<String, String>()
+            val words = HashMap<String, MutableSet<String>>()
+            for (l in langs) ctx.assets.open("emoji/$l.tsv").bufferedReader().useLines { lines ->
+                for (line in lines) {
+                    val f = line.split('\t'); if (f.size < 3) continue
+                    val e = f[0]
+                    if (l == lang || e !in names) names[e] = f[1]
+                    words.getOrPut(e) { HashSet() }.addAll(split(f[1] + " " + f[2].replace('|', ' ')))
+                }
             }
+            val paint = Paint()
+            val out = ArrayList<Entry>(names.size)
+            for ((e, name) in names) {
+                // Single symbols that also have a text form get the emoji presentation selector.
+                val shown = if (e.codePointCount(0, e.length) == 1 && e.codePointAt(0) < 0x1F000) e + "️" else e
+                if (!paint.hasGlyph(shown)) continue
+                out.add(Entry(shown, name, split(name), words[e]!!.toList()))
+            }
+            indexLang = lang
+            return out.also { index = it }
         }
-        val paint = Paint()
-        val out = ArrayList<Entry>(names.size)
-        for ((e, name) in names) {
-            // Single symbols that also have a text form get the emoji presentation selector.
-            val shown = if (e.codePointCount(0, e.length) == 1 && e.codePointAt(0) < 0x1F000) e + "️" else e
-            if (!paint.hasGlyph(shown)) continue
-            out.add(Entry(shown, name, words[e]!!.toList()))
-        }
-        indexLang = lang
-        return out.also { index = it }
     }
 
     /** Emoji whose name/keywords match every query word (exact > prefix > substring). */
@@ -62,7 +67,7 @@ object EmojiSearch {
                 total += best
             }
             // A match in the emoji's own name ranks above a keyword-only match.
-            if (total > 0) scored.add(e to total + if (split(e.name).any { it.startsWith(q[0]) }) 2 else 0)
+            if (total > 0) scored.add(e to total + if (e.nameWords.any { it.startsWith(q[0]) }) 2 else 0)
         }
         return scored.sortedWith(compareByDescending<Pair<Entry, Int>> { it.second }.thenBy { it.first.words.size }).take(limit).map { it.first.emoji }
     }

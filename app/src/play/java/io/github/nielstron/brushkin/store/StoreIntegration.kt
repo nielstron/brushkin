@@ -57,12 +57,14 @@ class StoreIntegration(private val activity: ComponentActivity) {
     private val consent = UserMessagingPlatform.getConsentInformation(activity)
     private val billing = BillingClient.newBuilder(activity)
         .setListener { result, purchases ->
-            purchaseInProgress = false
-            when (result.responseCode) {
-                BillingClient.BillingResponseCode.OK -> purchases.orEmpty().forEach(::processPurchase)
-                BillingClient.BillingResponseCode.USER_CANCELED -> message = "Purchase cancelled."
-                BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> restore()
-                else -> message = "Google Play couldn't complete the purchase. Please try again."
+            activity.runOnUiThread {
+                purchaseInProgress = false
+                when (result.responseCode) {
+                    BillingClient.BillingResponseCode.OK -> purchases.orEmpty().forEach(::processPurchase)
+                    BillingClient.BillingResponseCode.USER_CANCELED -> message = "Purchase cancelled."
+                    BillingClient.BillingResponseCode.ITEM_ALREADY_OWNED -> restore()
+                    else -> message = "Google Play couldn't complete the purchase. Please try again."
+                }
             }
         }
         .enablePendingPurchases(PendingPurchasesParams.newBuilder().enableOneTimeProducts().build())
@@ -76,7 +78,7 @@ class StoreIntegration(private val activity: ComponentActivity) {
     val commands: List<Cmd>
         get() = buildList {
             add(Cmd("Brushkin", if (adFree) "Ads removed" else "Remove ads…", "one-time purchase") { dialog = true; queryProduct() })
-            add(Cmd("Brushkin", "Restore purchase", "Google Play") { dialog = true; restore() })
+            add(Cmd("Brushkin", "Restore purchase", "Google Play") { dialog = true; restore(); queryProduct() })
             add(Cmd("Brushkin", "Privacy policy…") {
                 activity.startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW,
                     android.net.Uri.parse("https://apiinnovators.github.io/brushkin/privacy.html")))
@@ -126,13 +128,17 @@ class StoreIntegration(private val activity: ComponentActivity) {
         connecting = true
         billing.startConnection(object : BillingClientStateListener {
             override fun onBillingSetupFinished(result: BillingResult) {
-                connecting = false
-                if (result.responseCode == BillingClient.BillingResponseCode.OK) {
-                    restore()
-                    queryProduct()
-                } else message = "Connect to Google Play to check purchases."
+                activity.runOnUiThread {
+                    connecting = false
+                    if (result.responseCode == BillingClient.BillingResponseCode.OK) {
+                        restore()
+                        queryProduct()
+                    } else message = "Connect to Google Play to check purchases."
+                }
             }
-            override fun onBillingServiceDisconnected() { connecting = false }
+            override fun onBillingServiceDisconnected() {
+                activity.runOnUiThread { connecting = false }
+            }
         })
     }
 
@@ -248,7 +254,7 @@ class StoreIntegration(private val activity: ComponentActivity) {
         val show = canShowAds && loaded && !compactHeight
         LaunchedEffect(show) { onHeightChanged(if (show) 74 else 0) }
         DisposableEffect(Unit) { onDispose { onHeightChanged(0) } }
-        if (!canShowAds || compactHeight) return
+        if (!canShowAds) return
         val view = remember { AdView(activity) }
         DisposableEffect(view) {
             view.loadAd(BannerAdRequest.Builder(if (preview) TEST_BANNER else activity.getString(R.string.admob_banner_id), AdSize.BANNER).build(),
@@ -277,7 +283,7 @@ class StoreIntegration(private val activity: ComponentActivity) {
             },
             contentAlignment = Alignment.Center) {
             AndroidView(factory = { view }, modifier = Modifier.size(320.dp, 50.dp),
-                update = { it.visibility = if (covered || dialog) android.view.View.INVISIBLE else android.view.View.VISIBLE })
+                update = { it.visibility = if (!show || covered || dialog) android.view.View.INVISIBLE else android.view.View.VISIBLE })
         }
     }
 

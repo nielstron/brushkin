@@ -7,6 +7,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 object ObjectSelect {
     class Mask(val bytes: ByteArray, val width: Int, val height: Int)
@@ -66,6 +67,7 @@ class ObjectSelectClient(private val store: ModelStore) {
      * thresholding it, which removes its checkerboard speckles where it is unsure (cleaner edges).
      */
     suspend fun select(image: Bitmap, points: List<ObjectSelect.Point>, box: RectF? = null, previous: FloatArray? = null, smooth: Boolean = false): ObjectSelect.Result = lock.withLock {
+        require(box != null || points.isNotEmpty()) { "At least one prompt point or box is required" }
         // The cache may have been cleared since the last use.
         if (!store.ready(files)) { close(); throw ModelUnavailable("The object selection model isn't downloaded") }
         withContext(Dispatchers.Default) {
@@ -137,9 +139,13 @@ class ObjectSelectClient(private val store: ModelStore) {
     private fun embedding(enc: CompiledModel, image: Bitmap, k: Float): FloatArray {
         val key = imageKey(image)
         cached?.let { if (key == cacheKey) return it }
-        val nw = (image.width * k).toInt().coerceIn(1, SIDE); val nh = (image.height * k).toInt().coerceIn(1, SIDE)
+        val nw = (image.width * k).roundToInt().coerceIn(1, SIDE); val nh = (image.height * k).roundToInt().coerceIn(1, SIDE)
         val scaled = Bitmap.createScaledBitmap(image, nw, nh, true)
-        val px = IntArray(nw * nh); scaled.getPixels(px, 0, nw, 0, 0, nw, nh)
+        val px = try {
+            IntArray(nw * nh).also { scaled.getPixels(it, 0, nw, 0, 0, nw, nh) }
+        } finally {
+            if (scaled !== image) scaled.recycle()
+        }
         // NCHW, normalized, zero padded to 1024×1024 (SAM's preprocessing).
         val input = FloatArray(3 * SIDE * SIDE)
         for (yy in 0 until nh) for (xx in 0 until nw) {
@@ -153,12 +159,17 @@ class ObjectSelectClient(private val store: ModelStore) {
         return emb
     }
 
-    /** Cheap fingerprint of an image: size plus a sparse sample of its pixels. */
+    /** Fingerprint of an image across all rows and columns so even small brush/inpaint edits invalidate the cache. */
     private fun imageKey(b: Bitmap): Long {
-        var key = (b.width.toLong() shl 32) xor b.height.toLong()
-        val sx = maxOf(1, b.width / 32); val sy = maxOf(1, b.height / 32)
-        var yy = 0
-        while (yy < b.height) { var xx = 0; while (xx < b.width) { key = key * 31 + b.getPixel(xx, yy); xx += sx }; yy += sy }
+        val w = b.width; val h = b.height
+        var key = (w.toLong() shl 32) xor h.toLong()
+        val row = IntArray(w)
+        for (yy in 0 until h) {
+            b.getPixels(row, 0, w, 0, yy, w, 1)
+            var rowHash = 1
+            for (c in row) rowHash = rowHash * 31 + c
+            key = key * 1099511628211L + rowHash
+        }
         return key
     }
 

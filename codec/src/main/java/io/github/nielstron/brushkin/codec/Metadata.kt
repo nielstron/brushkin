@@ -36,15 +36,17 @@ data class ImageMetadata(val exif: ByteArray? = null, val xmp: ByteArray? = null
                     val n=((data[p].toInt() and 255) shl 8)+(data[p+1].toInt() and 255)
                     require(n>=2 && p+n<=data.size)
                     if(marker==0xda) {jpeg=data.copyOfRange(0,p+n);break}
-                    val b=data.copyOfRange(p+2,p+n)
-                    if(marker==0xe0 && b.startsWithBytes("JFIF\u0000".toByteArray()) && b.size>=12) {
-                        val density=((b[8].toInt() and 255) shl 8)+(b[9].toInt() and 255)
-                        if(density>0)resolution=when(b[7].toInt()){1->density;2->(density*2.54).toInt();else->resolution}
+                    if (marker == 0xe0 || marker == 0xe1 || marker == 0xed || marker == 0xfe) {
+                        val b=data.copyOfRange(p+2,p+n)
+                        if(marker==0xe0 && b.startsWithBytes(JFIF_HEADER) && b.size>=12) {
+                            val density=((b[8].toInt() and 255) shl 8)+(b[9].toInt() and 255)
+                            if(density>0)resolution=when(b[7].toInt()){1->density;2->(density*2.54).toInt();else->resolution}
+                        }
+                        if(marker==0xe1 && exif==null && b.startsWithBytes(EXIF_PREAMBLE))exif=b
+                        if(marker==0xe1 && b.startsWithBytes(XMP_HEADER))xmp=b.copyOfRange(XMP_HEADER.size,b.size)
+                        if(marker==0xed)iptc=b
+                        if(marker==0xfe)comment=b.toString(Charsets.UTF_8)
                     }
-                    if(marker==0xe1 && b.startsWithBytes(EXIF_PREAMBLE))exif=b
-                    if(marker==0xe1 && b.startsWithBytes(XMP_HEADER))xmp=b.copyOfRange(XMP_HEADER.size,b.size)
-                    if(marker==0xed)iptc=b
-                    if(marker==0xfe)comment=b.toString(Charsets.UTF_8)
                     p+=n
                 }
             } else if(data.size>=8 && data[0]==137.toByte() && data.copyOfRange(1,4).toString(Charsets.US_ASCII)=="PNG") {
@@ -59,7 +61,10 @@ data class ImageMetadata(val exif: ByteArray? = null, val xmp: ByteArray? = null
                         val text=b.copyOfRange(end+1,b.size).toString(Charsets.UTF_8)
                         if(key=="Raw profile type exif") legacyPngExif = readPngRawExif(text)
                         if(key=="Comment")comment=text
-                        if(key=="Raw profile type iptc") {val hex=text.trim().lines().drop(2).joinToString("").filterNot{it.isWhitespace()};iptc=hex.chunked(2).map{it.toInt(16).toByte()}.toByteArray()}
+                        if(key=="Raw profile type iptc") {
+                            val hex=text.trim().lines().drop(2).joinToString("").filterNot{it.isWhitespace()}
+                            if(hex.length % 2 == 0) iptc=hex.hexToByteArray()
+                        }
                     }
                     "zTXt" -> {
                         val end = b.indexOf(0)
@@ -85,13 +90,15 @@ data class ImageMetadata(val exif: ByteArray? = null, val xmp: ByteArray? = null
                         }
                     }
                 }
-            } else if(data.size>=12 && data.copyOfRange(0,4).toString(Charsets.US_ASCII)=="RIFF") {
+            } else if(data.size>=12 && String(data,0,4,Charsets.US_ASCII)=="RIFF" && String(data,8,4,Charsets.US_ASCII)=="WEBP") {
+                val riffSize = ByteBuffer.wrap(data, 4, 4).order(ByteOrder.LITTLE_ENDIAN).int.toLong() and 0xffffffffL
+                val riffEnd = minOf(data.size.toLong(), 8L + riffSize).toInt()
                 var p=12
-                while (p <= data.size - 8) {
+                while (p <= riffEnd - 8) {
                     val type = String(data, p, 4, Charsets.US_ASCII)
                     val size = ByteBuffer.wrap(data, p + 4, 4).order(ByteOrder.LITTLE_ENDIAN).int
                     val start = p + 8
-                    require(size >= 0 && size <= data.size - start - (size and 1))
+                    require(size in 0..(riffEnd - start))
                     val end = start + size
                     when (type) {
                         "EXIF" -> {
@@ -222,6 +229,7 @@ class ExifTiff(bytes: ByteArray) {
 }
 val EXIF_PREAMBLE = "Exif\u0000\u0000".toByteArray(Charsets.US_ASCII)
 val XMP_HEADER="http://ns.adobe.com/xap/1.0/\u0000".toByteArray()
+private val JFIF_HEADER = "JFIF\u0000".toByteArray(Charsets.US_ASCII)
 private fun ByteArray.startsWithBytes(prefix:ByteArray)=size>=prefix.size && prefix.indices.all{this[it]==prefix[it]}
 private val PNG_ORIENTATION_CHUNKS = setOf("eXIf", "tEXt", "zTXt", "iTXt")
 private val PNG_METADATA_CHUNKS = PNG_ORIENTATION_CHUNKS + "pHYs"
@@ -231,6 +239,8 @@ private fun pngChunkOffsets(data: ByteArray): Sequence<Int> = sequence {
         val size = ByteBuffer.wrap(data, p, 4).int
         require(size in 0..data.size - p - 12)
         yield(p)
+        if (data[p + 4] == 'I'.code.toByte() && data[p + 5] == 'E'.code.toByte() &&
+            data[p + 6] == 'N'.code.toByte() && data[p + 7] == 'D'.code.toByte()) break
         p += size + 12
     }
 }

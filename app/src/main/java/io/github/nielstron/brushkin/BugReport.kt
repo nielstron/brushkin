@@ -29,7 +29,11 @@ internal object BugReport {
             ?: types.getMimeTypeFromExtension(displayName.substringAfterLast('.', "").lowercase())
             ?: "application/octet-stream"
         return attachment(context, displayName, mimeType) { out ->
-            val input = context.contentResolver.openInputStream(source) ?: throw FileNotFoundException(displayName)
+            val input = try {
+                context.contentResolver.openInputStream(source) ?: throw FileNotFoundException(displayName)
+            } catch (e: FileNotFoundException) {
+                context.contentResolver.openTypedAssetFileDescriptor(source, "image/*", null)?.createInputStream() ?: throw e
+            }
             input.use { it.copyTo(out) }
         }
     }

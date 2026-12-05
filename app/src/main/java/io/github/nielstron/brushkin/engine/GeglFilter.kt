@@ -124,6 +124,8 @@ class GeglFilter(
     val operation: String,
     val parameters: Map<String, Double> = emptyMap(),
     private val distances: Set<String> = emptySet(),
+    private val bounds: Map<String, ClosedFloatingPointRange<Double>> = emptyMap(),
+    private val integrals: Set<String> = emptySet(),
 ) : Filter {
     override val wholeImage = true
     override val gegl: GeglFilter get() = this
@@ -132,5 +134,13 @@ class GeglFilter(
     override fun apply(src: IntArray, w: Int, h: Int): IntArray =
         NativeGegl.render(src, w, h, operation, parameters.keys.toTypedArray(), parameters.values.toDoubleArray(), NativeGegl.allowOpenCl)
     override fun scaled(k: Float) = GeglFilter(name, operation,
-        parameters.mapValues { (key, value) -> if (key in distances) (value * k).let { if (key == "size-x" || key == "size-y") it.coerceAtLeast(1.0) else it } else value }, distances)
+        parameters.mapValues { (key, value) ->
+            if (key !in distances) value else {
+                var v = value * k
+                if (key == "size-x" || key == "size-y") v = v.coerceAtLeast(1.0)
+                bounds[key]?.let { v = v.coerceIn(it.start, it.endInclusive) }
+                if (key in integrals) v = kotlin.math.round(v)
+                v
+            }
+        }, distances, bounds, integrals)
 }

@@ -53,7 +53,7 @@ class StickerStore(context: Context) {
         val bitmap = stickerBitmap(source)
         try {
             val bytes = encodeSticker(bitmap, 100_000)
-            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).toHexString()
             val file = "$hash.webp"
             if (old.stickers.any { it.file == file }) return old
             require(old.stickers.size < WHATSAPP_MAX_STICKERS) { "This pack is full; create a new pack" }
@@ -105,9 +105,19 @@ fun stickerBitmap(source: Bitmap): Bitmap {
 fun encodeSticker(bitmap: Bitmap, maxBytes: Int): ByteArray {
     val lossless = Ora.encode(bitmap, "webp")
     if (lossless.size <= maxBytes) return lossless
-    for (quality in 95 downTo 5 step 5) {
-        val bytes = Ora.encode(bitmap, "webp", quality, false)
-        if (bytes.size <= maxBytes) return bytes
+    // Binary search the highest lossy quality step (5..95 by 5) that fits within maxBytes.
+    var lo = 1 // 5
+    var hi = 19 // 95
+    var best: ByteArray? = null
+    while (lo <= hi) {
+        val mid = (lo + hi) ushr 1
+        val bytes = Ora.encode(bitmap, "webp", mid * 5, false)
+        if (bytes.size <= maxBytes) {
+            best = bytes
+            lo = mid + 1
+        } else {
+            hi = mid - 1
+        }
     }
-    error("This image is too detailed for a sticker; simplify it and try again")
+    return best ?: error("This image is too detailed for a sticker; simplify it and try again")
 }

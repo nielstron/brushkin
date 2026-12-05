@@ -48,7 +48,9 @@ static void makeSrgbLut(std::array<uint8_t, 65536> &lut, double fileGamma) {
   for (int code = 0; code < 255; ++code) {
     const double srgb = (code + 0.5) / 255.0;
     const double linear = srgb <= 0.04045 ? srgb / 12.92 : std::pow((srgb + 0.055) / 1.055, 2.4);
-    const size_t end = static_cast<size_t>(std::ceil(std::pow(linear, fileGamma) * 65535.0));
+    const double scaled = std::pow(linear, fileGamma) * 65535.0;
+    const size_t rawEnd = !(scaled > 0.0) ? 0 : (scaled >= 65536.0 ? lut.size() : static_cast<size_t>(std::ceil(scaled)));
+    const size_t end = std::clamp(rawEnd, begin, lut.size());
     std::fill(lut.begin() + begin, lut.begin() + end, static_cast<uint8_t>(code));
     begin = end;
   }
@@ -76,6 +78,10 @@ static uint8_t associate(uint8_t channel, unsigned alpha) {
 static bool decodeColorPng(PngReader &reader, jint targetWidth, jint targetHeight) {
   png_structp png = reader.png;
   if (setjmp(png_jmpbuf(png))) {
+    if (reader.pixels) {
+      AndroidBitmap_unlockPixels(reader.env, reader.bitmap);
+      reader.pixels = nullptr;
+    }
     reader.env->ThrowNew(reader.env->FindClass("java/lang/IllegalArgumentException"), "Unable to read PNG pixels");
     return false;
   }

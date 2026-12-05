@@ -92,7 +92,7 @@ struct TiffSamples {
   }
 
   uint32_t color(const std::array<double, 5> &s) const {
-    const auto clamp = [](double v) { return std::min(1.0, std::max(0.0, v)); };
+    const auto clamp = [](double v) { return !(v > 0.0) ? 0.0 : std::min(1.0, v); };
     const auto byte = [&](double v) { return static_cast<uint32_t>(std::lround(clamp(v) * 255)); };
     const double opacity = alpha >= 0 ? clamp(s[colors]) : 1.0;
     if (opacity == 0.0) return 0;

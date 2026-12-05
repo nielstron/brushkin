@@ -24,14 +24,15 @@ import kotlin.math.roundToInt
 
 /** The native canvas receives every gesture inside the highlighted area. */
 @Composable
-internal fun TourCanvasTargets(tour: LiveTour, view: CanvasView, viewVersion: Int, selectionBounds: Rect?) {
+internal fun TourCanvasTargets(tour: LiveTour, view: CanvasView, viewVersion: () -> Int, selectionBounds: Rect?) {
     val target = when (tour.step) {
         TourStep.SELECT -> TourTarget.SUN
         TourStep.PAINT -> TourTarget.PAINT_AREA
         else -> return
     }
+    val currentViewVersion = viewVersion()
     val density = LocalDensity.current
-    val subject = remember(view, viewVersion, target, selectionBounds) {
+    val subject = remember(view, currentViewVersion, target, selectionBounds) {
         val rect = if (target == TourTarget.PAINT_AREA && selectionBounds != null) {
             RectF(selectionBounds)
         } else {
@@ -43,7 +44,7 @@ internal fun TourCanvasTargets(tour: LiveTour, view: CanvasView, viewVersion: In
         view.viewMatrix.mapRect(rect)
         rect
     }
-    val area = remember(view, viewVersion, subject, target, density) {
+    val area = remember(view, currentViewVersion, subject, target, density) {
         // Leave room for the finger to start and end outside the selected pixels.
         val margin = with(density) { 14.dp.toPx() }
         val horizontal = if (target == TourTarget.PAINT_AREA) maxOf(subject.width() * .55f, margin) else margin

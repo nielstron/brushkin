@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <csetjmp>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -260,19 +261,9 @@ static jobjectArray decodeGif(JNIEnv *env, jbyteArray encoded, bool stillOnly) {
       }
       return true;
     };
-    if (rect.Interlace) {
-      static constexpr int offsets[4] = {0, 4, 2, 1};
-      static constexpr int steps[4] = {8, 8, 4, 2};
-      int srcY = 0;
-      for (int pass = 0; pass < 4; pass++)
-        for (int dstY = offsets[pass]; dstY < rect.Height; dstY += steps[pass])
-          if (!copyRow(srcY++, dstY))
-            return nullptr;
-    } else {
-      for (int y = 0; y < rect.Height; y++)
-        if (!copyRow(y, y))
-          return nullptr;
-    }
+    for (int y = 0; y < rect.Height; y++)
+      if (!copyRow(y, y))
+        return nullptr;
     auto pixels = env->NewIntArray(static_cast<jsize>(canvas.size() + 1));
     if (!pixels) {
       DGifCloseFile(gif, &error);
@@ -347,13 +338,14 @@ Java_io_github_nielstron_brushkin_codec_NativeDecode_jpeg(JNIEnv *env, jobject,
   }
   jpeg_start_decompress(&c);
   int w = c.output_width, h = c.output_height;
-  auto pixels = env->NewIntArray(w * h + 2);
+  int origW = c.image_width, origH = c.image_height;
+  auto pixels = env->NewIntArray(static_cast<jsize>(static_cast<size_t>(w) * h + 4));
   if (!pixels) {
     jpeg_destroy_decompress(&c);
     return nullptr;
   }
-  const jint dimensions[] = {w, h};
-  env->SetIntArrayRegion(pixels, 0, 2, dimensions);
+  const jint dimensions[] = {w, h, origW, origH};
+  env->SetIntArrayRegion(pixels, 0, 4, dimensions);
 
   // Keep scanline storage in libjpeg's pool so its error handler can free
   // partial decodes, including a failure in jpeg_finish_decompress().
@@ -363,20 +355,28 @@ Java_io_github_nielstron_brushkin_codec_NativeDecode_jpeg(JNIEnv *env, jobject,
   auto row = static_cast<JSAMPROW>(c.mem->alloc_large(common, JPOOL_IMAGE, samples));
   auto argb = static_cast<jint *>(c.mem->alloc_large(
       common, JPOOL_IMAGE, static_cast<size_t>(batchRows) * w * sizeof(jint)));
-  J12SAMPROW wide = nullptr;
+  J12SAMPROW wide12 = nullptr;
+  J16SAMPROW wide16 = nullptr;
   if (c.data_precision > 8 && c.data_precision <= 12)
-    wide = static_cast<J12SAMPROW>(c.mem->alloc_large(common, JPOOL_IMAGE, samples * sizeof(J12SAMPLE)));
+    wide12 = static_cast<J12SAMPROW>(c.mem->alloc_large(common, JPOOL_IMAGE, samples * sizeof(J12SAMPLE)));
+  else if (c.data_precision > 12 && c.data_precision <= 16)
+    wide16 = static_cast<J16SAMPROW>(c.mem->alloc_large(common, JPOOL_IMAGE, samples * sizeof(J16SAMPLE)));
 
   int batchStart = 0, batchCount = 0;
   while (c.output_scanline < c.output_height) {
     int y = c.output_scanline;
     if (batchCount == 0)
       batchStart = y;
-    if (wide) {
-      jpeg12_read_scanlines(&c, &wide, 1);
+    if (wide12) {
+      jpeg12_read_scanlines(&c, &wide12, 1);
       const int peak = (1 << c.data_precision) - 1;
       for (int i = 0; i < samples; i++)
-        row[i] = (wide[i] * 255 + peak / 2) / peak;
+        row[i] = (wide12[i] * 255 + peak / 2) / peak;
+    } else if (wide16) {
+      jpeg16_read_scanlines(&c, &wide16, 1);
+      const uint32_t peak = (1u << c.data_precision) - 1u;
+      for (int i = 0; i < samples; i++)
+        row[i] = (static_cast<uint32_t>(wide16[i]) * 255u + peak / 2u) / peak;
     } else {
       jpeg_read_scanlines(&c, &row, 1);
     }
@@ -403,7 +403,7 @@ Java_io_github_nielstron_brushkin_codec_NativeDecode_jpeg(JNIEnv *env, jobject,
     }
     batchCount++;
     if (batchCount == batchRows || c.output_scanline == c.output_height) {
-      env->SetIntArrayRegion(pixels, 2 + batchStart * w, batchCount * w, argb);
+      env->SetIntArrayRegion(pixels, 4 + batchStart * w, batchCount * w, argb);
       batchCount = 0;
     }
   }

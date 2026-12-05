@@ -250,9 +250,12 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
             },
         )
 
-        if (tour != null) holder.view?.let { TourCanvasTargets(tour, it, viewVersion, vm.engine.stack.selection?.bounds) }
-        store.Banner(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 76.dp),
-            covered = tour != null || vm.showMenu || vm.dialog != null || vm.sheet != Sheet.NONE || vm.tabs.switcherOpen) { adSpace = it }
+        if (tour != null) holder.view?.let { TourCanvasTargets(tour, it, { viewVersion }, vm.engine.stack.selection?.bounds) }
+        LaunchedEffect(tour != null) { if (tour != null) adSpace = 0 }
+        if (tour == null) {
+            store.Banner(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(top = 76.dp),
+                covered = vm.showMenu || vm.dialog != null || vm.sheet != Sheet.NONE || vm.tabs.switcherOpen) { adSpace = it }
+        }
 
         // Top bar
         Row(
@@ -323,7 +326,7 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
 
         androidx.compose.runtime.LaunchedEffect(vm.showGrid, vm.gridSize, vm.showRulers, vm.symmetryKind, vm.symmetrySegments) { holder.view?.invalidate() }
         // Sticker tool: redraw the preview when the selection or the look changes (restarting drops stale work).
-        androidx.compose.runtime.LaunchedEffect(vm.tool, info, vm.stickerOutline, vm.stickerColor, vm.stickerShadow) {
+        androidx.compose.runtime.LaunchedEffect(vm.tool, info.version, info.hasSelection, info.floating, vm.stickerOutline, vm.stickerColor, vm.stickerShadow) {
             if (vm.tool != Tool.STICKER && vm.stickerPreview == null) return@LaunchedEffect
             kotlinx.coroutines.delay(30)
             vm.refreshStickerPreview()
@@ -347,8 +350,8 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
         }
 
         val actions: @Composable () -> Unit = {
-            if (info.floating && !vm.tool.directTransform && !vm.navigating) {
-                val lifted = vm.tool.confirmTransform
+            if (info.floating && !(vm.tool.directTransform && info.floatingIsTransform) && !vm.navigating) {
+                val lifted = vm.tool.confirmTransform && info.floatingIsTransform
                 if (lifted) Row(Modifier.padding(bottom = 8.dp).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (vm.tool != Tool.WARP && vm.tool != Tool.CAGE) TargetChips(!vm.transformWhole) { vm.changeTransformTarget(!it) }
                     if (vm.tool == Tool.SCALE) Chip("Keep ratio", vm.keepRatio) { vm.keepRatio = !vm.keepRatio }
@@ -364,10 +367,10 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
                     }
                 }
                 val relift = { vm.handles.clear(); if (vm.tool == Tool.WARP || vm.tool == Tool.CAGE) vm.engine.meshBegin(vm.tool == Tool.CAGE) else vm.engine.liftActive(vm.transformWhole) }
-                ConfirmBar(if (lifted) "Apply" else "Place", onCancel = { vm.engine.cancelFloating(); if (lifted) relift() }) {
+                ConfirmBar(if (lifted) "Apply" else "Place", onCancel = { vm.engine.cancelFloating(); if (vm.tool.confirmTransform) relift() }) {
                     vm.engine.floating?.let { f -> vm.engine.commitFloating(android.graphics.Matrix(f.matrix), vm.tool.label) }
                     // Stay in the tool, ready for the next adjustment.
-                    if (lifted) relift()
+                    if (vm.tool.confirmTransform) relift()
                 }
             }
             else if (vm.tool == Tool.CROP && vm.cropRect != null) ConfirmBar("Crop", onCancel = { vm.cropRect = null; holder.view?.invalidate() }) {
@@ -417,7 +420,7 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
         SnackbarHost(snack, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 150.dp))
         TabUndoBar(vm.tabs, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = if (vm.tabs.switcherOpen) 16.dp else 150.dp))
 
-        TextOverlay(vm, holder, viewVersion)
+        TextOverlay(vm, holder) { viewVersion }
         Sheets(vm, info, files, onDismissTour)
         if (files != null) {
             if (vm.showMenu) MenuScreen(vm, info, files, holder) { store.commands }

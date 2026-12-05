@@ -10,41 +10,45 @@ import kotlin.math.sqrt
 
 /** Euclidean distance transform (Felzenszwalb & Huttenlocher), exact and linear in the pixel count. */
 object Distance {
-    private const val FAR = 1e20f
+    private const val FAR = 1e14
+    private const val FAR_F = 1e14f
 
     /** Squared distance from every pixel to the nearest pixel for which [target] holds. */
     fun squared(w: Int, h: Int, target: (Int) -> Boolean): FloatArray {
-        val d = FloatArray(w * h) { if (target(it)) 0f else FAR }
+        val d = FloatArray(w * h) { if (target(it)) 0f else FAR_F }
         val n = maxOf(w, h)
-        val f = FloatArray(n); val out = FloatArray(n); val v = IntArray(n); val z = FloatArray(n + 1)
+        if (n <= 0) return d
+        val f = DoubleArray(n); val out = FloatArray(n); val v = IntArray(n); val z = DoubleArray(n + 1)
         for (x in 0 until w) {
-            for (y in 0 until h) f[y] = d[y * w + x]
+            for (y in 0 until h) f[y] = if (d[y * w + x] == 0f) 0.0 else FAR
             line(f, h, out, v, z)
             for (y in 0 until h) d[y * w + x] = out[y]
         }
         for (y in 0 until h) {
-            System.arraycopy(d, y * w, f, 0, w)
+            val row = y * w
+            for (x in 0 until w) f[x] = d[row + x].toDouble()
             line(f, w, out, v, z)
-            System.arraycopy(out, 0, d, y * w, w)
+            System.arraycopy(out, 0, d, row, w)
         }
         return d
     }
 
     /** 1-D pass: the lower envelope of the parabolas rooted at each sample. */
-    private fun line(f: FloatArray, n: Int, d: FloatArray, v: IntArray, z: FloatArray) {
-        fun meet(q: Int, p: Int) = ((f[q] + q.toFloat() * q) - (f[p] + p.toFloat() * p)) / (2f * (q - p))
+    private fun line(f: DoubleArray, n: Int, d: FloatArray, v: IntArray, z: DoubleArray) {
+        if (n <= 0) return
+        fun meet(q: Int, p: Int) = ((f[q] + q.toDouble() * q) - (f[p] + p.toDouble() * p)) / (2.0 * (q - p))
         var k = 0
-        v[0] = 0; z[0] = Float.NEGATIVE_INFINITY; z[1] = Float.POSITIVE_INFINITY
+        v[0] = 0; z[0] = Double.NEGATIVE_INFINITY; z[1] = Double.POSITIVE_INFINITY
         for (q in 1 until n) {
             var s = meet(q, v[k])
             while (s <= z[k]) { k--; s = meet(q, v[k]) }
-            k++; v[k] = q; z[k] = s; z[k + 1] = Float.POSITIVE_INFINITY
+            k++; v[k] = q; z[k] = s; z[k + 1] = Double.POSITIVE_INFINITY
         }
         k = 0
         for (q in 0 until n) {
             while (z[k + 1] < q) k++
-            val dq = (q - v[k]).toFloat()
-            d[q] = dq * dq + f[v[k]]
+            val dq = (q - v[k]).toDouble()
+            d[q] = (dq * dq + f[v[k]]).toFloat()
         }
     }
 }
@@ -63,17 +67,21 @@ object Sticker {
      */
     fun tidy(mask: ByteArray, w: Int, h: Int, lasso: FloatArray?, sx: Float, sy: Float, margin: Float): ByteArray? {
         val m = mask.copyOf()
-        if (lasso != null) {
+        if (lasso != null && lasso.size >= 2) {
             val region = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8)
-            val path = Path().apply {
-                moveTo(lasso[0] * sx, lasso[1] * sy)
-                for (i in 2 until lasso.size step 2) lineTo(lasso[i] * sx, lasso[i + 1] * sy)
-                close()
+            val inside = try {
+                val path = Path().apply {
+                    moveTo(lasso[0] * sx, lasso[1] * sy)
+                    for (i in 2 until lasso.size step 2) lineTo(lasso[i] * sx, lasso[i + 1] * sy)
+                    close()
+                }
+                val c = Canvas(region)
+                c.drawPath(path, Paint().apply { color = 0xFF000000.toInt() })
+                c.drawPath(path, Paint().apply { color = 0xFF000000.toInt(); style = Paint.Style.STROKE; strokeWidth = 2 * margin; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND })
+                Selection.maskBytes(region, w, h)
+            } finally {
+                region.recycle()
             }
-            val c = Canvas(region)
-            c.drawPath(path, Paint().apply { color = 0xFF000000.toInt() })
-            c.drawPath(path, Paint().apply { color = 0xFF000000.toInt(); style = Paint.Style.STROKE; strokeWidth = 2 * margin; strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND })
-            val inside = Selection.maskBytes(region, w, h)
             for (i in m.indices) if (inside[i].toInt() == 0) m[i] = 0
         }
         val labels = IntArray(w * h)

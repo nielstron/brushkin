@@ -248,7 +248,7 @@ class MainActivity : ComponentActivity(), FileActions {
                     }
                     val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values) ?: error("Couldn't create file")
                     pending = uri
-                    contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+                    (contentResolver.openOutputStream(uri) ?: throw java.io.IOException("Couldn't open output stream")).use { it.write(bytes) }
                     contentResolver.update(uri, ContentValues().apply { put(MediaStore.Images.Media.IS_PENDING, 0) }, null, null)
                     uri
                 }
@@ -353,8 +353,28 @@ class MainActivity : ComponentActivity(), FileActions {
         }
     }
 
+    private fun isInternalPrivateUri(uri: Uri): Boolean {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: return true
+            val canonical = runCatching { File(path).canonicalPath }.getOrNull() ?: return true
+            val dataDir = runCatching { File(applicationInfo.dataDir).canonicalPath }.getOrDefault(applicationInfo.dataDir)
+            return canonical == dataDir || canonical.startsWith("$dataDir${File.separator}")
+        }
+        return false
+    }
+
+    private fun openExternalStream(uri: Uri): java.io.InputStream {
+        if (isInternalPrivateUri(uri)) throw SecurityException("Cannot access internal app files")
+        return try {
+            contentResolver.openInputStream(uri) ?: throw java.io.FileNotFoundException(uri.toString())
+        } catch (e: java.io.FileNotFoundException) {
+            if (uri.scheme != android.content.ContentResolver.SCHEME_CONTENT) throw e
+            contentResolver.openTypedAssetFileDescriptor(uri, "image/*", null)?.createInputStream() ?: throw e
+        }
+    }
 
     private fun displayName(uri: Uri): String = runCatching {
+        if (isInternalPrivateUri(uri)) return@runCatching null
         contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
     }.getOrNull() ?: "Untitled"
 
@@ -362,7 +382,7 @@ class MainActivity : ComponentActivity(), FileActions {
         lifecycleScope.launch {
             val name = withContext(Dispatchers.IO) { displayName(uri) }
             try {
-                val data = withContext(Dispatchers.IO) { contentResolver.openInputStream(uri)!!.use { it.readBytes() } }
+                val data = withContext(Dispatchers.IO) { openExternalStream(uri).use { it.readBytes() } }
                 if (askPages(data, name, uri, insert = true)) return@launch
                 val result = withContext(Dispatchers.IO) { ImageImport.firstFrame(data) }
                 if (result.originalWidth != result.bitmap.width || result.originalHeight != result.bitmap.height)
@@ -396,7 +416,14 @@ class MainActivity : ComponentActivity(), FileActions {
         lifecycleScope.launch {
             try { askPages(locked.data, locked.name, locked.uri, locked.insert, password) }
             catch (e: CancellationException) { throw e }
-            catch (e: Exception) { vm.imageIssue = ImageIssue.failed(locked.name, locked.uri, e) }
+            catch (e: Exception) {
+                vm.imageIssue = ImageIssue.failed(locked.name, locked.uri, e)
+                if (!locked.insert) vm.ensureRestored()
+            }
+            catch (e: OutOfMemoryError) {
+                vm.imageIssue = ImageIssue.failed(locked.name, locked.uri, e)
+                if (!locked.insert) vm.ensureRestored()
+            }
         }
     }
 
@@ -423,9 +450,11 @@ class MainActivity : ComponentActivity(), FileActions {
             } catch (t: Exception) {
                 if (t is kotlinx.coroutines.CancellationException) throw t
                 vm.imageIssue = ImageIssue.failed(pending.name, pending.uri, t)
+                if (!pending.insert) vm.ensureRestored()
             } catch (t: OutOfMemoryError) {
                 vm.imageIssue = ImageIssue.failed(pending.name, pending.uri, t)
-            } finally { vm.importStatus = null }
+                if (!pending.insert) vm.ensureRestored()
+            } finally { vm.importStatus = null; vm.startupLoading = false }
         }
     }
 
@@ -436,13 +465,13 @@ class MainActivity : ComponentActivity(), FileActions {
             val name = withContext(Dispatchers.IO) { displayName(uri) }
             try {
                 if (name.endsWith(".xcf", ignoreCase = true)) {
-                    val stack = withContext(Dispatchers.IO) { io.github.nielstron.brushkin.engine.Xcf.read(contentResolver.openInputStream(uri)!!.use { it.readBytes() }) }
+                    val stack = withContext(Dispatchers.IO) { io.github.nielstron.brushkin.engine.Xcf.read(openExternalStream(uri).use { it.readBytes() }) }
                     vm.tabs.open(stack, name).join()
-                } else if (name.endsWith(".ora", ignoreCase = true) || withContext(Dispatchers.IO) { contentResolver.getType(uri) } == "image/openraster") {
-                    val stack = withContext(Dispatchers.IO) { contentResolver.openInputStream(uri)!!.use { Ora.read(it) } }
+                } else if (name.endsWith(".ora", ignoreCase = true) || (!isInternalPrivateUri(uri) && withContext(Dispatchers.IO) { contentResolver.getType(uri) } == "image/openraster")) {
+                    val stack = withContext(Dispatchers.IO) { openExternalStream(uri).use { Ora.read(it) } }
                     vm.tabs.open(stack, name).join()
                 } else {
-                    val data = withContext(Dispatchers.IO) { contentResolver.openInputStream(uri)!!.use { it.readBytes() } }
+                    val data = withContext(Dispatchers.IO) { openExternalStream(uri).use { it.readBytes() } }
                     if (askPages(data, name, uri, insert = false)) return@launch
                     val result = withContext(Dispatchers.IO) { ImageImport.open(data,name) }
                     if(result.originalWidth!=result.stack.width || result.originalHeight!=result.stack.height)
@@ -473,7 +502,7 @@ class MainActivity : ComponentActivity(), FileActions {
         lifecycleScope.launch {
             try {
                 val snap = vm.engine.snapshot()
-                withContext(Dispatchers.IO) { contentResolver.openOutputStream(uri, "wt")!!.use { io.github.nielstron.brushkin.engine.Xcf.write(snap, it) } }
+                withContext(Dispatchers.IO) { (contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("Couldn't open output stream")).use { io.github.nielstron.brushkin.engine.Xcf.write(snap, it) } }
                 nameAfter(uri)
                 vm.messages.tryEmit("Saved for GIMP")
             } catch (e: CancellationException) {
@@ -488,7 +517,7 @@ class MainActivity : ComponentActivity(), FileActions {
         lifecycleScope.launch {
             try {
                 val snap = vm.engine.snapshot()
-                withContext(Dispatchers.IO) { contentResolver.openOutputStream(uri, "wt")!!.use { Ora.write(snap, it) } }
+                withContext(Dispatchers.IO) { (contentResolver.openOutputStream(uri, "wt") ?: throw java.io.IOException("Couldn't open output stream")).use { Ora.write(snap, it) } }
                 nameAfter(uri)
                 vm.messages.tryEmit("Project saved")
             } catch (e: CancellationException) {

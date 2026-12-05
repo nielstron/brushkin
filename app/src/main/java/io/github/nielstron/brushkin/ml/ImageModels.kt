@@ -58,7 +58,11 @@ class ImageModels(private val store: ModelStore) {
     /** Relative depth of [src] as a [DEPTH_SIDE]² map (the image stretched to a square), 0 = farthest, 1 = nearest. */
     suspend fun depth(src: Bitmap): FloatArray = use(DEPTH) { m ->
         val s = Bitmap.createScaledBitmap(src, DEPTH_SIDE, DEPTH_SIDE, true)
-        val px = IntArray(DEPTH_SIDE * DEPTH_SIDE).also { s.getPixels(it, 0, DEPTH_SIDE, 0, 0, DEPTH_SIDE, DEPTH_SIDE) }
+        val px = try {
+            IntArray(DEPTH_SIDE * DEPTH_SIDE).also { s.getPixels(it, 0, DEPTH_SIDE, 0, 0, DEPTH_SIDE, DEPTH_SIDE) }
+        } finally {
+            if (s !== src) s.recycle()
+        }
         val n = DEPTH_SIDE * DEPTH_SIDE
         val input = FloatArray(3 * n)
         for (i in 0 until n) { val c = px[i]; input[i] = ((c shr 16) and 0xFF) / 255f; input[n + i] = ((c shr 8) and 0xFF) / 255f; input[2 * n + i] = (c and 0xFF) / 255f }
@@ -74,8 +78,15 @@ class ImageModels(private val store: ModelStore) {
      */
     suspend fun inpaint(src: Bitmap, hole: ByteArray): Bitmap = use(INPAINT) { m ->
         val w = src.width; val h = src.height
+        var maxHole = 0
+        for (v0 in hole) {
+            val v = v0.toInt() and 0xFF
+            if (v > maxHole) { maxHole = v; if (v >= 128) break }
+        }
+        if (maxHole == 0) return@use src
+        val threshold = if (maxHole >= 128) 128 else 1
         var l = w; var t = h; var r = -1; var b = -1
-        for (y in 0 until h) for (x in 0 until w) if ((hole[y * w + x].toInt() and 0xFF) > 0) { if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > b) b = y }
+        for (y in 0 until h) for (x in 0 until w) if ((hole[y * w + x].toInt() and 0xFF) >= threshold) { if (x < l) l = x; if (x > r) r = x; if (y < t) t = y; if (y > b) b = y }
         if (r < 0) return@use src
         // A margin around the hole (object edges, shadows), then a square crop with context.
         val grow = maxOf(3, maxOf(w, h) / 170)
@@ -83,12 +94,18 @@ class ImageModels(private val store: ModelStore) {
         val sw = minOf(side, w); val sh = minOf(side, h)
         val left = ((l + r) / 2 - sw / 2).coerceIn(0, w - sw); val top = ((t + b) / 2 - sh / 2).coerceIn(0, h - sh)
         val crop = IntArray(sw * sh).also { src.getPixels(it, 0, sw, left, top, sw, sh) }
-        val cm = ByteArray(sw * sh) { i -> if ((hole[(top + i / sw) * w + left + i % sw].toInt() and 0xFF) >= 128) 1 else 0 }
+        val cm = ByteArray(sw * sh) { i -> if ((hole[(top + i / sw) * w + left + i % sw].toInt() and 0xFF) >= threshold) 1 else 0 }
         val grown = dilate(cm, sw, sh, grow)
         // Model input: [known - 0.5, RGB in -1…1 times known] at 512².
         val S = INPAINT_SIDE; val n = S * S
-        val small = Bitmap.createScaledBitmap(Bitmap.createBitmap(crop, sw, sh, Bitmap.Config.ARGB_8888), S, S, true)
-        val sp = IntArray(n).also { small.getPixels(it, 0, S, 0, 0, S, S) }
+        val cropBmp = Bitmap.createBitmap(crop, sw, sh, Bitmap.Config.ARGB_8888)
+        val small = Bitmap.createScaledBitmap(cropBmp, S, S, true)
+        val sp = try {
+            IntArray(n).also { small.getPixels(it, 0, S, 0, 0, S, S) }
+        } finally {
+            if (small !== cropBmp) small.recycle()
+            cropBmp.recycle()
+        }
         val input = FloatArray(4 * n)
         for (i in 0 until n) {
             val known = if (grown[(i / S) * sh / S * sw + (i % S) * sw / S].toInt() == 0) 1f else 0f
@@ -103,8 +120,14 @@ class ImageModels(private val store: ModelStore) {
             fun ch(v: Float) = ((v * 0.5f + 0.5f) * 255f).roundToInt().coerceIn(0, 255)
             (0xFF shl 24) or (ch(o[i]) shl 16) or (ch(o[n + i]) shl 8) or ch(o[2 * n + i])
         }
-        val back = Bitmap.createScaledBitmap(Bitmap.createBitmap(res, S, S, Bitmap.Config.ARGB_8888), sw, sh, true)
-        val bp = IntArray(sw * sh).also { back.getPixels(it, 0, sw, 0, 0, sw, sh) }
+        val resBmp = Bitmap.createBitmap(res, S, S, Bitmap.Config.ARGB_8888)
+        val back = Bitmap.createScaledBitmap(resBmp, sw, sh, true)
+        val bp = try {
+            IntArray(sw * sh).also { back.getPixels(it, 0, sw, 0, 0, sw, sh) }
+        } finally {
+            if (back !== resBmp) back.recycle()
+            resBmp.recycle()
+        }
         // Blend with a slightly soft edge; keep the original alpha.
         val soft = io.github.nielstron.brushkin.engine.Selection.blurBytes(ByteArray(sw * sh) { if (grown[it].toInt() != 0) -1 else 0 }, sw, sh, 2)
         for (i in 0 until sw * sh) {
@@ -157,6 +180,7 @@ class ImageModels(private val store: ModelStore) {
             val k = Math.floorMod(i, period)
             return if (k < size) k else period - k
         }
+        val tileOut = IntArray(step * scale * step * scale)
         for (ty in 0 until rows) for (tx in 0 until cols) {
             coroutineContext.ensureActive()
             val x0 = tx * step; val y0 = ty * step
@@ -173,17 +197,17 @@ class ImageModels(private val store: ModelStore) {
                 android.util.Log.w("Brushkin", "tile $tx×$ty: model output out of range, kept as it was")
                 System.arraycopy(input, 0, o, 0, 3 * n)
             }
-            val row = IntArray(cw)
             for (yy in 0 until ch) {
                 val oy = overlap * scale + yy
+                val dstRow = yy * cw
                 for (xx in 0 until cw) {
                     val k = oy * ot + overlap * scale + xx
                     fun c(v: Float) = (v * 255f + 0.5f).toInt().coerceIn(0, 255)
                     val a = if (opaque) 0xFF else alphaAt(px, w, h, (x0 * scale + xx + 0.5f) / scale - 0.5f, (y0 * scale + yy + 0.5f) / scale - 0.5f)
-                    row[xx] = (a shl 24) or (c(o[k]) shl 16) or (c(o[on + k]) shl 8) or c(o[2 * on + k])
+                    tileOut[dstRow + xx] = (a shl 24) or (c(o[k]) shl 16) or (c(o[on + k]) shl 8) or c(o[2 * on + k])
                 }
-                out.setPixels(row, 0, cw, x0 * scale, y0 * scale + yy, cw, 1)
             }
+            out.setPixels(tileOut, 0, cw, x0 * scale, y0 * scale, cw, ch)
             progress((ty * cols + tx + 1) / (rows * cols).toFloat())
         }
         return out

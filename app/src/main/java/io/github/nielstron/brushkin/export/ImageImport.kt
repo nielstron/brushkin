@@ -43,9 +43,15 @@ object ImageImport {
     /** The first chosen page of an SVG, PDF or TIFF. */
     fun page(source: PageImport.Source, o: PageImport.Options, maxDim: Int=MAX_DIMENSION, maxPixels: Long=MAX_PIXELS): Raster {
         var bitmap: Bitmap?=null
-        PageImport.render(source,o.copy(pages=o.pages.take(1),asImages=false),maxDim,maxPixels) { _, b -> bitmap=b }
+        var chosenIndex = 0
+        PageImport.render(source,o.copy(pages=o.pages.take(1),asImages=false),maxDim,maxPixels) { i, b -> chosenIndex=i; bitmap=b }
         val b=bitmap!!
-        return Raster(b,b.width,b.height)
+        val p=source.pages[chosenIndex]
+        val origW=if(source.kind==PageImport.Kind.TIFF) kotlin.math.round(p.width).toInt().coerceAtLeast(b.width)
+            else kotlin.math.round(p.width * (o.width / source.width)).toInt().coerceAtLeast(b.width)
+        val origH=if(source.kind==PageImport.Kind.TIFF) kotlin.math.round(p.height).toInt().coerceAtLeast(b.height)
+            else kotlin.math.round(p.height * (o.height / source.height)).toInt().coerceAtLeast(b.height)
+        return Raster(b,origW,origH)
     }
 
     /**
@@ -54,31 +60,48 @@ object ImageImport {
      */
     fun openPages(source: PageImport.Source, o: PageImport.Options, name: String): List<Document> {
         val base=name.substringBeforeLast('.')
+        val chosenCount=o.pages.filter { it in source.pages.indices }.distinct().take(PageImport.MAX_PAGES).size.coerceAtLeast(1)
         val pages=ArrayList<Pair<Int,Bitmap>>()
-        val docs=ArrayList<Document>()
+        val docs=ArrayList<Pair<Int,Document>>()
         fun layer(i: Int, b: Bitmap, w: Int=b.width, h: Int=b.height, visible: Boolean=true) =
-            try { Layer(name=if(o.pages.size==1) name else "Page ${i+1}",pixels=TiledBitmap.fromBitmap(b,w,h),visible=visible) } finally { b.recycle() }
+            try { Layer(name=if(chosenCount==1) name else "Page ${i+1}",pixels=TiledBitmap.fromBitmap(b,w,h),visible=visible) } finally { b.recycle() }
         val metadata=ExportMetadata(resolution=o.resolution)
-        val result=PageImport.render(source,o) { i, b ->
-            if(!o.asImages) pages+=i to b
-            else { val l=layer(i,b); docs+=Document(Stack(l.pixels.width,l.pixels.height,listOf(l),l.id,exportMetadata=metadata),l.pixels.width,l.pixels.height) }
-        }
-        val dpi=if(result.dpi!=o.resolution) metadata.copy(resolution=result.dpi) else metadata
-        val sizeNote=if(result.scaledDown) when(source.kind) {
-            PageImport.Kind.TIFF -> "Shrunk to fit in memory"
-            else -> "Drawn at ${result.dpi} ppi to fit in memory"
-        } else null
-        if(o.asImages) {
-            val ordered=if(o.reverse) docs.asReversed() else docs
-            return ordered.mapIndexed { n, d ->
-                val page=(if(o.reverse) o.pages.asReversed() else o.pages).getOrNull(n)?.plus(1)
-                d.copy(stack=d.stack.copy(exportMetadata=dpi),name="$base-$page.png",note=if(n==0) sizeNote else null)
+        try {
+            val result=PageImport.render(source,o) { i, b ->
+                if(!o.asImages) pages+=i to b
+                else {
+                    val p=source.pages[i]
+                    val origW=if(source.kind==PageImport.Kind.TIFF) kotlin.math.round(p.width).toInt().coerceAtLeast(b.width) else b.width
+                    val origH=if(source.kind==PageImport.Kind.TIFF) kotlin.math.round(p.height).toInt().coerceAtLeast(b.height) else b.height
+                    val l=layer(i,b)
+                    docs+=i to Document(Stack(l.pixels.width,l.pixels.height,listOf(l),l.id,exportMetadata=metadata),origW,origH)
+                }
             }
+            val dpi=if(result.dpi!=o.resolution) metadata.copy(resolution=result.dpi) else metadata
+            val sizeNote=if(result.scaledDown) when(source.kind) {
+                PageImport.Kind.TIFF -> "Shrunk to fit in memory"
+                else -> "Drawn at ${result.dpi} ppi to fit in memory"
+            } else null
+            if(o.asImages) {
+                val ordered=if(o.reverse) docs.asReversed() else docs
+                return ordered.mapIndexed { n, (pageIdx, d) ->
+                    d.copy(stack=d.stack.copy(exportMetadata=dpi),name="$base-${pageIdx + 1}.png",note=if(n==0) sizeNote else null)
+                }
+            }
+            val w=pages.maxOf { it.second.width }; val h=pages.maxOf { it.second.height }
+            val origW=if(source.kind==PageImport.Kind.TIFF) pages.maxOf { kotlin.math.round(source.pages[it.first].width).toInt() }.coerceAtLeast(w) else w
+            val origH=if(source.kind==PageImport.Kind.TIFF) pages.maxOf { kotlin.math.round(source.pages[it.first].height).toInt() }.coerceAtLeast(h) else h
+            // Bottom-most first: the top layer is the first page (or the last, reversed).
+            val top=if(o.reverse) pages.last().first else pages.first().first
+            val layers=ArrayList<Layer>(pages.size)
+            while (pages.isNotEmpty()) {
+                val (i, b) = pages.removeAt(0)
+                layers.add(layer(i, b, w, h, visible = i == top))
+            }
+            val orderedLayers = if (o.reverse) layers else layers.asReversed()
+            return listOf(Document(Stack(w,h,orderedLayers,orderedLayers.last().id,exportMetadata=dpi),origW,origH,sizeNote,name))
+        } finally {
+            pages.forEach { if (!it.second.isRecycled) it.second.recycle() }
         }
-        val w=pages.maxOf { it.second.width }; val h=pages.maxOf { it.second.height }
-        // Bottom-most first: the top layer is the first page (or the last, reversed).
-        val top=if(o.reverse) pages.last().first else pages.first().first
-        val layers=pages.map { (i,b) -> layer(i,b,w,h,visible=i==top) }.let { if(o.reverse) it else it.asReversed() }
-        return listOf(Document(Stack(w,h,layers,layers.last().id,exportMetadata=dpi),w,h,sizeNote,name))
     }
 }

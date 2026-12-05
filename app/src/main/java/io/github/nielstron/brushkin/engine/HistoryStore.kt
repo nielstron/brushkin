@@ -23,7 +23,7 @@ internal class HistorySnapshot(
     /** Tile arrays change as edits are undone, so they're copied; the tiles themselves never change. */
     val tiles: IdentityHashMap<TiledBitmap, Array<Bitmap?>>,
     /** Patches swap their pixels on undo, so these are copied too. */
-    val patchPixels: IdentityHashMap<TilePatch, Bitmap>,
+    val patchPixels: IdentityHashMap<TilePatch, IntArray>,
     val version: Long,
 )
 
@@ -51,8 +51,16 @@ internal object HistoryStore {
         fun add(t: TiledBitmap?) { if (t != null && t !in tiles) tiles[t] = t.tiles.copyOf() }
         for (s in listOf(stack) + (undo + redo).flatMap { listOf(it.before, it.after) }) tiledBitmaps(s).forEach(::add)
         (undo + redo).forEach { e -> e.diffs.forEach { add(it.target) } }
-        val patchPixels = IdentityHashMap<TilePatch, Bitmap>()
-        (undo + redo).forEach { e -> e.diffs.forEach { d -> d.patches.values.forEach { p -> p.pixels?.let { patchPixels[p] = it.copy(Bitmap.Config.ARGB_8888, false) } } } }
+        val patchPixels = IdentityHashMap<TilePatch, IntArray>()
+        (undo + redo).forEach { e ->
+            e.diffs.forEach { d ->
+                d.patches.values.forEach { p ->
+                    p.pixels?.let { bmp ->
+                        if (p !in patchPixels) patchPixels[p] = IntArray(p.w * p.h).also { bmp.copyPixelsToBuffer(java.nio.IntBuffer.wrap(it)) }
+                    }
+                }
+            }
+        }
         return HistorySnapshot(stack, undo, redo, tiles, patchPixels, version)
     }
 
@@ -98,6 +106,7 @@ internal object HistoryStore {
         private val bitmaps = IdentityHashMap<Bitmap, Int>()
         private val tiled = IdentityHashMap<TiledBitmap, Int>()
         private val stacks = IdentityHashMap<Stack, Int>()
+        private val selectionBytes = IdentityHashMap<Selection, ByteArray>()
         private val orderedBitmaps = ArrayList<Bitmap>()
         private val orderedTiled = ArrayList<TiledBitmap>()
         private val orderedStacks = ArrayList<Stack>()
@@ -141,7 +150,7 @@ internal object HistoryStore {
         private fun stack(t: Stack) {
             out.writeInt(t.width); out.writeInt(t.height); out.writeLong(t.activeId)
             layers(t.layers)
-            val selection = t.selection?.bytes()
+            val selection = t.selection?.let { sel -> selectionBytes.getOrPut(sel) { sel.bytes() } }
             out.writeBoolean(selection != null)
             if (selection != null) { out.writeInt(selection.size); out.write(selection) }
             out.writeInt(id(t.quickMask))
@@ -172,10 +181,8 @@ internal object HistoryStore {
                 d.patches.forEach { (i, p) ->
                     out.writeInt(i); out.writeInt(p.x); out.writeInt(p.y); out.writeInt(p.w); out.writeInt(p.h)
                     out.writeBoolean(p.beforeMissing); out.writeBoolean(p.afterMissing)
-                    s.patchPixels[p]?.let { held ->
-                        val count = p.w * p.h
-                        val raw = IntArray(count).also { held.copyPixelsToBuffer(java.nio.IntBuffer.wrap(it)) }
-                        val bytes = ByteArray(count * 4)
+                    s.patchPixels[p]?.let { raw ->
+                        val bytes = ByteArray(raw.size * 4)
                         ByteBuffer.wrap(bytes).asIntBuffer().put(raw)
                         out.write(bytes)
                     }

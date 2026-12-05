@@ -78,10 +78,22 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     private val accent = Paint().apply { color = 0xFFFFB547.toInt(); style = Paint.Style.STROKE; strokeWidth = 2f * density; isAntiAlias = true }
     private val dim = Paint().apply { color = 0x99000000.toInt() }
 
+    private val invalidateCallback: () -> Unit = { postInvalidateOnAnimation() }
+
     init {
         setLayerType(LAYER_TYPE_HARDWARE, null)
-        engine.onInvalidate = { postInvalidateOnAnimation() }
+        engine.onInvalidate = invalidateCallback
         isFocusable = true
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        engine.onInvalidate = invalidateCallback
+    }
+
+    override fun onDetachedFromWindow() {
+        if (engine.onInvalidate === invalidateCallback) engine.onInvalidate = null
+        super.onDetachedFromWindow()
     }
 
     // ------------------------------------------------------------------ view transform
@@ -177,7 +189,8 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
             if (!drawSticker(canvas, s)) s.selection?.let { sel -> drawAnts(canvas, sel) }
             drawOverlays(canvas)
             drawLoupe(canvas, s)
-            g.renderer.frame = Frame(Matrix(viewMatrix), scale < 2f, loupeFrame)
+            val fl = engine.floating
+            g.renderer.frame = Frame(Matrix(viewMatrix), scale < 2f, loupeFrame, fl, fl?.let { Matrix(it.matrix) })
             g.view.requestRender()
             return
         }
@@ -195,7 +208,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
         canvas.drawRect(docRect, checker)
         canvas.save()
         canvas.clipRect(docRect)
-        Compositor.draw(canvas, s, visible, filter = sc < 2f, preview = engine.preview, floating = engine.floating, pixelSize = 1f / sc, hiddenId = engine.hiddenLayerId)
+        Compositor.draw(canvas, s, visible, filter = sc < 2f, preview = engine.preview, floating = engine.floating, pixelSize = 1f / sc, hiddenId = engine.hiddenLayerId, display = engine::displayPixels)
         canvas.restore()
 
         canvas.restore()
@@ -301,7 +314,6 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
         drag?.let { guideLine(it.second, guideActive) }
         canvas.restore()
         if (vm.showRulers) drawRulers(canvas)
-        else if (exclusionFor != -1f) { exclusionFor = -1f; systemGestureExclusionRects = emptyList() }
     }
 
     private fun drawRulers(canvas: Canvas) {
@@ -488,7 +500,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
         canvas.drawRect(docRect, checker)
         canvas.save()
         canvas.clipRect(docRect)
-        Compositor.draw(canvas, s, loupeVisible, filter = total < 2f, preview = engine.preview, floating = engine.floating, pixelSize = 1f / total)
+        Compositor.draw(canvas, s, loupeVisible, filter = total < 2f, preview = engine.preview, floating = engine.floating, pixelSize = 1f / total, hiddenId = engine.hiddenLayerId, display = engine::displayPixels)
         canvas.restore()
         s.selection?.let { canvas.drawPath(it.outline, hairBlack); canvas.drawPath(it.outline, hairWhite) }
         preview?.let { canvas.drawPath(it, hairBlack) }
@@ -781,10 +793,14 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     private var lastTouch: PointF? = null
     private var effectGesture = false
     private var navigationOnly = false
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
+    private var stylusStroke = false
+    private var addedHandle = false
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        lastTouch = if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) null else PointF(e.getX(0), e.getY(0))
+        val activeIdx = e.findPointerIndex(activePointerId).takeIf { it >= 0 } ?: 0
+        lastTouch = if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) null else PointF(e.getX(activeIdx), e.getY(activeIdx))
         // A history tap requires every finger to stay within slop of its own starting point.
         // Pointer indices can change when a finger lifts, so match positions by pointer ID.
         if (!moved && e.actionMasked != MotionEvent.ACTION_DOWN) {
@@ -798,6 +814,9 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
         }
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                activePointerId = e.getPointerId(0)
+                stylusStroke = e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
+                addedHandle = false
                 effectGesture = vm.dialog?.startsWith("filter:") == true
                 val hand = vm.navigating && !vm.pipette && !vm.dofOpen
                 navigationOnly = (hand || effectGesture) && vm.filterPicking == null && vm.filterPoint == null
@@ -805,13 +824,17 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 downTime = e.eventTime
                 down = PointF(e.x, e.y); downDoc = docPoint(e.x, e.y)
                 pointerStarts.clear()
-                pointerStarts.put(e.getPointerId(0), down)
+                pointerStarts.put(activePointerId, down)
                 if (navigationOnly || !startGuide(e)) startSingle(e)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 val i = e.actionIndex
                 pointerStarts.put(e.getPointerId(i), PointF(e.getX(i), e.getY(i)))
                 maxPointers = max(maxPointers, e.pointerCount)
+                if (stylusStroke && mode == Mode.STROKE) {
+                    // Ignore resting palm or stray finger while drawing with a stylus.
+                    return true
+                }
                 // A second finger turns whatever started into a view gesture. Strokes that just
                 // started are cancelled so pinching never leaves a dot behind.
                 if (mode == Mode.STROKE) {
@@ -819,18 +842,20 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 }
                 if (direct) { engine.cancelFloating(); direct = false; moving = false; rotating = false }
                 if (mode == Mode.GUIDE) guideDrag = null
-                preview = null; lasso = null; cursor = null
-                if (e.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS || mode != Mode.STROKE) {
-                    mode = Mode.VIEW
-                    gStartMatrix.set(viewMatrix); gStart = gesture(e)
-                }
+                if (mode == Mode.CROP) vm.cropRect = null
+                if (mode == Mode.PATH_NEW && pathIndex in vm.path.anchors.indices) { vm.path.anchors.removeAt(pathIndex); bumpPath() }
+                if (addedHandle && vm.handles.isNotEmpty()) { vm.handles.removeAt(vm.handles.lastIndex); addedHandle = false }
+                preview = null; lasso = null; loop.clear(); cursor = null
+                mode = Mode.VIEW
+                gStartMatrix.set(viewMatrix); gStart = gesture(e)
                 invalidate()
             }
             MotionEvent.ACTION_MOVE -> {
                 when (mode) {
                     Mode.PAN -> {
+                        val pi = e.findPointerIndex(activePointerId).takeIf { it >= 0 } ?: 0
                         viewMatrix.set(gStartMatrix)
-                        viewMatrix.postTranslate(e.x - down.x, e.y - down.y)
+                        viewMatrix.postTranslate(e.getX(pi) - down.x, e.getY(pi) - down.y)
                         changed()
                     }
                     Mode.VIEW -> if (e.pointerCount >= 2) {
@@ -853,10 +878,19 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
-                pointerStarts.remove(e.getPointerId(e.actionIndex))
-                if (mode == Mode.VIEW && navigationOnly && e.pointerCount == 2) {
+                val upId = e.getPointerId(e.actionIndex)
+                pointerStarts.remove(upId)
+                if (upId == activePointerId && mode != Mode.VIEW && mode != Mode.PAN) {
+                    endSingle(e, e.actionIndex)
+                    mode = Mode.IGNORE
+                    activePointerId = MotionEvent.INVALID_POINTER_ID
+                    lastTouch = null
+                    if (!stylusStroke) cursor = null
+                    invalidate()
+                } else if (mode == Mode.VIEW && navigationOnly && e.pointerCount == 2) {
                     // Continue panning with the remaining finger after a pinch.
                     val remaining = if (e.actionIndex == 0) 1 else 0
+                    activePointerId = e.getPointerId(remaining)
                     down = PointF(e.getX(remaining), e.getY(remaining))
                     gStartMatrix.set(viewMatrix)
                     mode = Mode.PAN
@@ -871,8 +905,10 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                     val quick = !effectGesture && e.eventTime - downTime < 300
                     if (quick && maxPointers == 2 && !moved) engine.undo()
                     if (quick && maxPointers == 3 && !moved) engine.redo()
-                } else endSingle(e)
+                } else if (mode != Mode.IGNORE) endSingle(e, 0)
                 mode = Mode.NONE
+                activePointerId = MotionEvent.INVALID_POINTER_ID
+                addedHandle = false
                 if (e.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) cursor = null
                 invalidate()
             }
@@ -880,7 +916,11 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 if (mode == Mode.STROKE) engine.strokeCancel()
                 if (direct) { engine.cancelFloating(); direct = false; moving = false; rotating = false }
                 if (mode == Mode.GUIDE) guideDrag = null
-                mode = Mode.NONE; preview = null; lasso = null; cursor = null
+                if (mode == Mode.CROP) vm.cropRect = null
+                if (mode == Mode.PATH_NEW && pathIndex in vm.path.anchors.indices) { vm.path.anchors.removeAt(pathIndex); bumpPath() }
+                if (addedHandle && vm.handles.isNotEmpty()) vm.handles.removeAt(vm.handles.lastIndex)
+                activePointerId = MotionEvent.INVALID_POINTER_ID; addedHandle = false
+                mode = Mode.NONE; preview = null; lasso = null; loop.clear(); cursor = null
                 invalidate()
             }
         }
@@ -890,19 +930,18 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     private fun scaleOf(m: Matrix): Float { val v = FloatArray(9); m.getValues(v); return hypot(v[0], v[3]) }
     private fun rotationOf(m: Matrix): Float { val v = FloatArray(9); m.getValues(v); return Math.toDegrees(atan2(v[3].toDouble(), v[0].toDouble())).toFloat() }
 
-    private fun pressure(e: MotionEvent, i: Int = -1): Float {
-        val isStylus = e.getToolType(0) == MotionEvent.TOOL_TYPE_STYLUS
-        if (!isStylus) return 1f
-        return if (i < 0) e.pressure else e.getHistoricalPressure(i)
+    private fun pressure(e: MotionEvent, pIdx: Int = 0, histIdx: Int = -1): Float {
+        if (e.getToolType(pIdx) != MotionEvent.TOOL_TYPE_STYLUS) return 1f
+        return if (histIdx < 0) e.getPressure(pIdx) else e.getHistoricalPressure(pIdx, histIdx)
     }
 
-    private fun axis(e: MotionEvent, a: Int, i: Int): Float =
-        if (e.getToolType(0) != MotionEvent.TOOL_TYPE_STYLUS) 0f else if (i < 0) e.getAxisValue(a) else e.getHistoricalAxisValue(a, i)
+    private fun axis(e: MotionEvent, pIdx: Int, a: Int, histIdx: Int): Float =
+        if (e.getToolType(pIdx) != MotionEvent.TOOL_TYPE_STYLUS) 0f else if (histIdx < 0) e.getAxisValue(a, pIdx) else e.getHistoricalAxisValue(a, pIdx, histIdx)
 
     /** Stylus direction in doc space (the view may be rotated). */
-    private fun orientation(e: MotionEvent, i: Int): Float {
+    private fun orientation(e: MotionEvent, pIdx: Int, histIdx: Int): Float {
         // Android: 0 = pointing up, clockwise positive; convert to an angle from +x.
-        val o = axis(e, MotionEvent.AXIS_ORIENTATION, i)
+        val o = axis(e, pIdx, MotionEvent.AXIS_ORIENTATION, histIdx)
         return o - Math.PI.toFloat() / 2 - Math.toRadians(viewRotation.toDouble()).toFloat()
     }
 
@@ -985,7 +1024,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
             mode = Mode.STROKE
             strokePoints = 1
             vm.beginPaintStroke(downDoc, pt, vm.settings)
-            engine.strokeAdd(listOf(StrokePoint(downDoc.x, downDoc.y, pressure(e), axis(e, MotionEvent.AXIS_TILT, -1), orientation(e, -1), e.eventTime)))
+            engine.strokeAdd(listOf(StrokePoint(downDoc.x, downDoc.y, pressure(e, 0), axis(e, 0, MotionEvent.AXIS_TILT, -1), orientation(e, 0, -1), e.eventTime)))
             cursor = PointF(e.x, e.y)
             // No long press here: holding still is normal while painting, erasing or cloning. Colors
             // come from the Color Picker tool or pick mode, the clone source from "New source".
@@ -1003,23 +1042,26 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     }
 
     private fun moveSingle(e: MotionEvent) {
-        val d = docPoint(e.x, e.y)
+        val pIdx = e.findPointerIndex(activePointerId)
+        if (pIdx < 0) return
+        val px = e.getX(pIdx); val py = e.getY(pIdx)
+        val d = docPoint(px, py)
         when (mode) {
             Mode.PLANE_CORNER -> vm.perspPlane = vm.perspPlane?.copyOf()?.also { it[cornerIndex * 2] = d.x; it[cornerIndex * 2 + 1] = d.y }
             Mode.GUIDE -> guideDrag = guideDrag?.let { (i, g) -> i to g.copy(pos = (if (g.vertical) d.x else d.y).roundToInt()) }
-            Mode.WARP_PUSH -> { cursor = PointF(e.x, e.y); dragFloating(e) }
+            Mode.WARP_PUSH -> { cursor = PointF(px, py); dragFloating(px, py) }
             Mode.STROKE -> {
                 val pts = ArrayList<StrokePoint>(e.historySize + 1)
                 for (i in 0 until e.historySize) {
-                    val p = toDoc(e.getHistoricalX(i), e.getHistoricalY(i))
-                    pts.add(StrokePoint(p.x, p.y, pressure(e, i), axis(e, MotionEvent.AXIS_TILT, i), orientation(e, i), e.getHistoricalEventTime(i)))
+                    val p = toDoc(e.getHistoricalX(pIdx, i), e.getHistoricalY(pIdx, i))
+                    pts.add(StrokePoint(p.x, p.y, pressure(e, pIdx, i), axis(e, pIdx, MotionEvent.AXIS_TILT, i), orientation(e, pIdx, i), e.getHistoricalEventTime(i)))
                 }
-                pts.add(StrokePoint(d.x, d.y, pressure(e), axis(e, MotionEvent.AXIS_TILT, -1), orientation(e, -1), e.eventTime))
+                pts.add(StrokePoint(d.x, d.y, pressure(e, pIdx), axis(e, pIdx, MotionEvent.AXIS_TILT, -1), orientation(e, pIdx, -1), e.eventTime))
                 strokePoints += pts.size
                 engine.strokeAdd(pts)
-                cursor = PointF(e.x, e.y)
+                cursor = PointF(px, py)
             }
-            Mode.PICK -> pick(e.x, e.y)
+            Mode.PICK -> pick(px, py)
             Mode.FOCUS -> { vm.dofFocus = PointF(d.x, d.y); invalidate() }
             Mode.FILTER_POINT -> vm.filterPoint?.invoke(d.x, d.y)
             Mode.CROP -> {
@@ -1038,7 +1080,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 vm.tool == Tool.RECT_SELECT || vm.tool == Tool.ELLIPSE_SELECT -> preview = shapePath(downDoc, d)
             }
             Mode.FLOAT_MOVE, Mode.FLOAT_SCALE, Mode.FLOAT_ROTATE, Mode.FLOAT_SHEAR, Mode.FLOAT_CORNER, Mode.FLOAT_3D,
-            Mode.FLOAT_HANDLE, Mode.WARP_PUSH, Mode.CAGE_DRAG -> dragFloating(e)
+            Mode.FLOAT_HANDLE, Mode.CAGE_DRAG -> dragFloating(px, py)
             Mode.PATH_POINT, Mode.PATH_HANDLE, Mode.PATH_NEW -> dragPath(d)
             else -> {}
         }
@@ -1069,15 +1111,16 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
         r.intersect(0f, 0f, s.width.toFloat(), s.height.toFloat())
     }
 
-    private fun endSingle(e: MotionEvent) {
-        val d = docPoint(e.x, e.y)
+    private fun endSingle(e: MotionEvent, pIdx: Int = 0) {
+        val px = e.getX(pIdx); val py = e.getY(pIdx)
+        val d = docPoint(px, py)
         val isTap = !moved
         when (mode) {
             Mode.GUIDE -> {
                 guideDrag?.let { (i, g) ->
                     val s = engine.stack
                     // Dropped back on a ruler (or outside the image): remove.
-                    val gone = inRuler(e.x, e.y) || g.pos < 0 || g.pos > (if (g.vertical) s.width else s.height)
+                    val gone = inRuler(px, py) || g.pos < 0 || g.pos > (if (g.vertical) s.width else s.height)
                     when {
                         i < 0 && !gone -> engine.addGuide(g)
                         i >= 0 -> engine.moveGuide(i, if (gone) null else g)
@@ -1144,8 +1187,8 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 if (back) postDelayed({ if (vm.sheet == io.github.nielstron.brushkin.ui.Sheet.NONE) vm.sheet = io.github.nielstron.brushkin.ui.Sheet.COLOR }, 300)
             }
             Mode.FLOAT_MOVE -> if (moving) {
-                moving = false
-                val m = engine.floating?.let { moveDelta(it, toDoc(e.x, e.y)) } ?: PointF(d.x - downDoc.x, d.y - downDoc.y)
+                moving = false; direct = false
+                val m = engine.floating?.let { moveDelta(it, toDoc(px, py)) } ?: PointF(d.x - downDoc.x, d.y - downDoc.y)
                 engine.commitMove(m.x, m.y)
             }
             Mode.FLOAT_SCALE, Mode.FLOAT_SHEAR, Mode.FLOAT_3D -> if (direct) {
@@ -1154,11 +1197,18 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 if (f == null || f.matrix == f.initial) engine.cancelFloating() else engine.commitFloating(Matrix(f.matrix), vm.tool.label)
             }
             Mode.FLOAT_ROTATE -> if (rotating) {
-                rotating = false
+                rotating = false; direct = false
                 val deg = rotationDeg(d)
                 val f = engine.floating
-                if (f == null || kotlin.math.abs(deg) < 0.05f) engine.cancelFloating()
-                else engine.commitFloating(Matrix(f.initial).apply { postRotate(deg, fPivotDoc.x, fPivotDoc.y) }, "Rotate Layer")
+                if (kotlin.math.abs(deg) < 0.05f) engine.cancelFloating()
+                else if (f != null) engine.commitFloating(Matrix(f.initial).apply { postRotate(deg, fPivotDoc.x, fPivotDoc.y) }, "Rotate Layer")
+                else {
+                    val pivX = fPivotDoc.x; val pivY = fPivotDoc.y
+                    engine.post {
+                        val fl = engine.floating
+                        if (fl != null) engine.commitFloating(Matrix(fl.initial).apply { postRotate(deg, pivX, pivY) }, "Rotate Layer")
+                    }
+                }
             }
             else -> {}
         }
@@ -1263,6 +1313,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 val inv = Matrix(); f.matrix.invert(inv)
                 val src = floatArrayOf(downDoc.x, downDoc.y); inv.mapPoints(src)
                 vm.handles.add(PointF(src[0], src[1]) to PointF(downDoc.x, downDoc.y))
+                addedHandle = true
                 handleBase = Matrix(f.matrix)
                 mode = Mode.FLOAT_HANDLE; cornerIndex = vm.handles.lastIndex; invalidate(); return
             }
@@ -1326,12 +1377,15 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     }
 
     // What the Move/Rotate tool acts on while idle: the selection, the layer's content or the image.
+    private var moveBoundsStackHash = 0
     private var moveBoundsKey = Long.MIN_VALUE
     private var moveBounds: RectF? = null
     private fun moveQuad(): FloatArray? {
         val s = engine.stack
+        val stackHash = System.identityHashCode(s)
         val key = (engine.info.value.version * 31 + s.activeId) * 2 + (if (vm.transformWhole) 1 else 0)
-        if (key != moveBoundsKey) {
+        if (stackHash != moveBoundsStackHash || key != moveBoundsKey) {
+            moveBoundsStackHash = stackHash
             moveBoundsKey = key
             moveBounds = when {
                 vm.transformWhole -> RectF(0f, 0f, s.width.toFloat(), s.height.toFloat())
@@ -1352,9 +1406,9 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     private var cageEditing = false
     private val camera = android.graphics.Camera()
 
-    private fun dragFloating(e: MotionEvent) {
+    private fun dragFloating(px: Float, py: Float) {
         val f = engine.floating ?: return
-        val d = toDoc(e.x, e.y)
+        val d = toDoc(px, py)
         if (direct) fStart.set(f.initial)
         if (moving) { val m = moveDelta(f, d); f.matrix.set(f.initial); f.matrix.postTranslate(m.x, m.y); return }
         if (rotating) { f.matrix.set(f.initial); f.matrix.postRotate(rotationDeg(d), fPivotDoc.x, fPivotDoc.y); return }
@@ -1403,7 +1457,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 else f.matrix.postSkew(0f, dy / sz.second.coerceAtLeast(1f), fPivotDoc.x, fPivotDoc.y)
             }
             Mode.FLOAT_3D -> {
-                val dx = e.x - down.x; val dy = e.y - down.y
+                val dx = px - down.x; val dy = py - down.y
                 camera.save()
                 // Depth proportional to the image so the perspective looks the same at any size.
                 camera.setLocation(0f, 0f, -maxOf(f.bitmap.width, f.bitmap.height) / 72f * 1.2f)
