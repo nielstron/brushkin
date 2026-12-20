@@ -265,6 +265,9 @@ object Xcf {
         return all
     }
 
+    /** Whether [head] (the file's first bytes) is a GIMP XCF file. */
+    fun looks(head: ByteArray) = head.size >= 9 && String(head, 0, 9, Charsets.US_ASCII) == "gimp xcf "
+
     fun read(bytes: ByteArray): Stack {
         val b = ByteBuffer.wrap(bytes) // big-endian
         val magic = String(bytes, 0, 9, Charsets.US_ASCII)

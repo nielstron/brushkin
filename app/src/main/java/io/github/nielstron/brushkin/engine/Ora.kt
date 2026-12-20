@@ -124,6 +124,19 @@ object Ora {
         }
     }
 
+    /**
+     * Whether [head] (the file's first bytes) is an OpenRaster file: a zip whose first entry is
+     * "mimetype", stored uncompressed, holding "image/openraster" (as the format requires).
+     */
+    fun looks(head: ByteArray): Boolean {
+        if (head.size < 54 || head[0] != 'P'.code.toByte() || head[1] != 'K'.code.toByte()) return false
+        val nameLength = (head[26].toInt() and 0xFF) or ((head[27].toInt() and 0xFF) shl 8)
+        val extraLength = (head[28].toInt() and 0xFF) or ((head[29].toInt() and 0xFF) shl 8)
+        val content = 30 + nameLength + extraLength
+        return nameLength == 8 && String(head, 30, 8, Charsets.US_ASCII) == "mimetype" &&
+            content + 16 <= head.size && String(head, content, 16, Charsets.US_ASCII) == "image/openraster"
+    }
+
     fun read(input: InputStream): Stack {
         val files = HashMap<String, ByteArray>()
         ZipInputStream(input).use { zip ->

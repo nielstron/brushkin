@@ -464,14 +464,15 @@ class MainActivity : ComponentActivity(), FileActions {
         vm.viewModelScope.launch {
             val name = withContext(Dispatchers.IO) { displayName(uri) }
             try {
-                if (name.endsWith(".xcf", ignoreCase = true)) {
-                    val stack = withContext(Dispatchers.IO) { io.github.nielstron.brushkin.engine.Xcf.read(openExternalStream(uri).use { it.readBytes() }) }
+                val data = withContext(Dispatchers.IO) { openExternalStream(uri).use { it.readBytes() } }
+                // By content, not name: downloads arrive as "x.ora (3)" or without an extension, typed application/octet-stream.
+                if (io.github.nielstron.brushkin.engine.Xcf.looks(data)) {
+                    val stack = withContext(Dispatchers.IO) { io.github.nielstron.brushkin.engine.Xcf.read(data) }
                     vm.tabs.open(stack, name).join()
-                } else if (name.endsWith(".ora", ignoreCase = true) || (!isInternalPrivateUri(uri) && withContext(Dispatchers.IO) { contentResolver.getType(uri) } == "image/openraster")) {
-                    val stack = withContext(Dispatchers.IO) { openExternalStream(uri).use { Ora.read(it) } }
+                } else if (Ora.looks(data) || name.endsWith(".ora", ignoreCase = true)) {
+                    val stack = withContext(Dispatchers.IO) { Ora.read(data.inputStream()) }
                     vm.tabs.open(stack, name).join()
                 } else {
-                    val data = withContext(Dispatchers.IO) { openExternalStream(uri).use { it.readBytes() } }
                     if (askPages(data, name, uri, insert = false)) return@launch
                     val result = withContext(Dispatchers.IO) { ImageImport.open(data,name) }
                     if(result.originalWidth!=result.stack.width || result.originalHeight!=result.stack.height)
