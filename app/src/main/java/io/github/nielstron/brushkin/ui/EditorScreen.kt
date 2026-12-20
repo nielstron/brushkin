@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -279,12 +280,10 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
                 )
             }
             Row(Modifier.fillMaxHeight().then(barGroup).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                IconButton(onClick = { vm.engine.undo() }, enabled = info.canUndo, modifier = barButton) {
-                    Icon(Icons.AutoMirrored.Rounded.Undo, "Undo", tint = if (info.canUndo) Ui.text else Ui.muted.copy(alpha = 0.5f))
-                }
-                IconButton(onClick = { vm.engine.redo() }, enabled = info.canRedo, modifier = barButton) {
-                    Icon(Icons.AutoMirrored.Rounded.Redo, "Redo", tint = if (info.canRedo) Ui.text else Ui.muted.copy(alpha = 0.5f))
-                }
+                // A long press on either lists the history to jump to any step.
+                val history = { vm.sheet = Sheet.HISTORY }
+                HistoryButton(Icons.AutoMirrored.Rounded.Undo, "Undo", info.canUndo, barButton, history) { vm.engine.undo() }
+                HistoryButton(Icons.AutoMirrored.Rounded.Redo, "Redo", info.canRedo, barButton, history) { vm.engine.redo() }
                 IconButton(onClick = { files?.share() }, enabled = files != null, modifier = barButton) { Icon(Icons.Rounded.IosShare, "Share", tint = Ui.text) }
                 IconButton(onClick = { vm.dialog = "save" }, enabled = files != null || tour?.step == TourStep.SAVE, modifier = barButton.tourTarget(TourTarget.SAVE)) { Icon(Icons.Rounded.Save, "Save", tint = Ui.text) }
             }
@@ -460,6 +459,15 @@ private fun BusyBanner(vm: EditorViewModel, busy: String?, adSpace: Int, modifie
         else LinearProgressIndicator(modifier = mod, color = Ui.accent, trackColor = Ui.panel2)
     }
 }
+
+/** Undo or redo; a long press opens the history (also when there's nothing to undo or redo). */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun HistoryButton(icon: ImageVector, label: String, enabled: Boolean, modifier: Modifier, onLongClick: () -> Unit, onClick: () -> Unit) = Box(
+    modifier.size(48.dp).clip(CircleShape)
+        .combinedClickable(onClickLabel = label, onLongClickLabel = "Undo history", onLongClick = onLongClick) { if (enabled) onClick() },
+    contentAlignment = Alignment.Center,
+) { Icon(icon, label, tint = if (enabled) Ui.text else Ui.muted.copy(alpha = 0.5f)) }
 
 @Composable
 private fun ConfirmBar(label: String, onCancel: () -> Unit, onApply: () -> Unit) {

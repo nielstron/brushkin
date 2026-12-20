@@ -712,7 +712,9 @@ private fun HistorySheet(vm: EditorViewModel, info: DocInfo) {
         Text("History", color = Ui.text, fontSize = 20.sp, fontWeight = FontWeight.Bold)
         Spacer(Modifier.height(8.dp))
         val rows = listOf("Original") + info.undoNames + info.redoNames
-        LazyColumn(Modifier.heightIn(max = 480.dp)) {
+        // Opens on the current step (the newest ones are at the bottom).
+        val list = androidx.compose.foundation.lazy.rememberLazyListState(initialFirstVisibleItemIndex = (info.undoNames.size - 3).coerceAtLeast(0))
+        LazyColumn(Modifier.heightIn(max = 480.dp), state = list) {
             items(rows.size) { i ->
                 val current = i == info.undoNames.size
                 val future = i > info.undoNames.size
