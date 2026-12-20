@@ -2,6 +2,7 @@ package io.github.nielstron.brushkin.engine
 
 import android.graphics.Bitmap
 import android.graphics.Color
+import android.graphics.Typeface
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
@@ -85,6 +86,66 @@ class PatternRes(val name: String, val bitmap: Bitmap, val file: String? = null)
 
 /** A MyPaint brush (.myb), mapped onto Brushkin's dab engine. */
 class MyPaintRes(val name: String, val settings: BrushSettings, val file: String? = null)
+
+/**
+ * An imported font file (.ttf, .otf, .ttc). Text layers name it by [family] ("file:" + its file
+ * name), so they find it again after a restart or when reopening a saved project.
+ */
+class FontRes(val name: String, val typeface: Typeface, val file: String) {
+    val family get() = PREFIX + file
+
+    companion object { const val PREFIX = "file:" }
+}
+
+/** Reading font files without loading them. */
+object FontFiles {
+    val EXTENSIONS = setOf("ttf", "otf", "ttc")
+
+    /**
+     * The font's display name from its OpenType `name` table: the full name (ID 4) without a
+     * trailing "Regular", else the family name (ID 1). Null if the table can't be read.
+     */
+    fun displayName(bytes: ByteArray): String? = runCatching {
+        val b = ByteBuffer.wrap(bytes)
+        // A collection (.ttc) names its first font.
+        val font = if (b.getInt(0) == 0x74746366 /* ttcf */) b.getInt(12) else 0
+        val tables = b.getShort(font + 4).toInt() and 0xFFFF
+        val rec = (0 until tables).map { font + 12 + it * 16 }.first { b.getInt(it) == 0x6E616D65 /* name */ }
+        val table = b.getInt(rec + 8)
+        val count = b.getShort(table + 2).toInt() and 0xFFFF
+        val strings = table + (b.getShort(table + 4).toInt() and 0xFFFF)
+        // (nameId, preference, text): Windows names are UTF-16BE, Macintosh ones (roughly) Latin-1.
+        val names = (0 until count).mapNotNull { i ->
+            val r = table + 6 + i * 12
+            fun u16(o: Int) = b.getShort(r + o).toInt() and 0xFFFF
+            val platform = u16(0); val language = u16(4); val id = u16(6); val len = u16(8); val off = strings + u16(10)
+            val text = when (platform) {
+                0, 3 -> String(bytes, off, len, Charsets.UTF_16BE)
+                1 -> String(bytes, off, len, Charsets.ISO_8859_1)
+                else -> return@mapNotNull null
+            }
+            Triple(id, if (platform == 3 && language == 0x409) 0 else if (platform == 1 && language == 0) 1 else 2, text.trim())
+        }.filter { it.third.isNotEmpty() }
+        fun best(id: Int) = names.filter { it.first == id }.minByOrNull { it.second }?.third
+        (best(4)?.removeSuffix(" Regular") ?: best(1))!!
+    }.getOrNull()
+
+    /** The font files in a zip (as Google Fonts and most font sites download), by file name. */
+    fun fromZip(bytes: ByteArray): List<Pair<String, ByteArray>> {
+        val all = mutableListOf<Pair<String, ByteArray>>()
+        java.util.zip.ZipInputStream(bytes.inputStream()).use { z ->
+            while (true) {
+                val entry = z.nextEntry ?: break
+                val path = entry.name
+                if (entry.isDirectory || path.startsWith("__MACOSX/") || path.substringAfterLast('/').startsWith(".")) continue
+                if (path.substringAfterLast('.').lowercase() in EXTENSIONS) all += path to z.readBytes()
+            }
+        }
+        // Google Fonts ships a variable font plus every weight again under static/: keep the variable one.
+        val outside = all.filter { "static/" !in it.first }
+        return outside.ifEmpty { all }.map { it.first.substringAfterLast('/') to it.second }
+    }
+}
 
 /** Parsers and writers for GIMP's and MyPaint's resource files. */
 object GimpFormats {
@@ -269,6 +330,7 @@ class ResourceStore(private val dir: File) {
     val palettes = MutableStateFlow<List<PaletteRes>>(emptyList())
     val patterns = MutableStateFlow<List<PatternRes>>(emptyList())
     val mypaint = MutableStateFlow<List<MyPaintRes>>(emptyList())
+    val fonts = MutableStateFlow<List<FontRes>>(emptyList())
 
     /** Brushes looked up by name from the paint engine. */
     val brushByName = ConcurrentHashMap<String, ImageBrush>()
@@ -286,6 +348,12 @@ class ResourceStore(private val dir: File) {
 
     /** Parses a resource by extension; returns what kind it was. Throws on unknown/invalid files. */
     @Synchronized fun import(fileName: String, bytes: ByteArray): String {
+        if (fileName.substringAfterLast('.').lowercase() == "zip") {
+            val fonts = FontFiles.fromZip(bytes)
+            if (fonts.isEmpty()) error("$fileName has no .ttf, .otf or .ttc fonts")
+            fonts.forEach { (name, data) -> import(name, data) }
+            return if (fonts.size == 1) "font" else "${fonts.size} fonts from"
+        }
         dir.mkdirs()
         val safe = fileName.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._ -]"), "_").ifBlank { "resource" }
         val dot = safe.lastIndexOf('.')
@@ -293,9 +361,9 @@ class ResourceStore(private val dir: File) {
         val ext = if (dot > 0) safe.substring(dot) else ""
         var target = File(dir, safe); var k = 2
         while (target.exists()) target = File(dir, "$stem $k$ext").also { k++ }
-        val kind = add(target.name, bytes, target.name)
+        // Written first: fonts load from their file.
         target.writeBytes(bytes)
-        return kind
+        return try { add(target.name, bytes, target.name) } catch (e: Throwable) { target.delete(); throw e }
     }
 
     private fun add(fileName: String, bytes: ByteArray, file: String): String {
@@ -307,8 +375,22 @@ class ResourceStore(private val dir: File) {
             "gpl" -> GimpFormats.readGpl(String(bytes), base).let { PaletteRes(it.name, it.colors, file) }.also { palettes.value = palettes.value + it }.let { "palette" }
             "pat" -> GimpFormats.readPat(bytes, base).let { PatternRes(it.name, it.bitmap, file) }.also { patterns.value = patterns.value + it }.let { "pattern" }
             "myb" -> GimpFormats.readMyb(String(bytes), base).let { MyPaintRes(it.name, it.settings, file) }.also { mypaint.value = mypaint.value + it }.let { "MyPaint brush" }
-            else -> error("Brushkin can import .gbr, .gih, .ggr, .gpl, .pat and .myb files")
+            in FontFiles.EXTENSIONS -> {
+                // Builder returns null for a file it can't read (createFromFile would silently give the default font).
+                val face = Typeface.Builder(File(dir, file)).build() ?: error("$fileName isn't a font Android can use")
+                val font = FontRes(FontFiles.displayName(bytes) ?: base, face, file)
+                updateFonts { it + font }
+                "font"
+            }
+            else -> error("Brushkin can import .gbr, .gih, .ggr, .gpl, .pat, .myb and font (.ttf, .otf, .ttc, .zip) files")
         }
+    }
+
+    /** Several files may be imported at once, each on its own IO thread. */
+    @Synchronized private fun updateFonts(change: (List<FontRes>) -> List<FontRes>) {
+        val list = change(fonts.value)
+        TextSpec.userFonts = list.associate { it.family to it.typeface }
+        fonts.value = list
     }
 
     private fun addBrush(b: ImageBrush) {
@@ -373,6 +455,7 @@ class ResourceStore(private val dir: File) {
         palettes.value = palettes.value.filter { it.file != file }
         patterns.value = patterns.value.filter { it.file != file }
         mypaint.value = mypaint.value.filter { it.file != file || it.file == null }
+        updateFonts { list -> list.filter { it.file != file } }
     }
 
     private fun uniqueFile(name: String, ext: String): String {

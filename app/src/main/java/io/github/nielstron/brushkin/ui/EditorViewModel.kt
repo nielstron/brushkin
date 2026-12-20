@@ -288,7 +288,10 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
 
     fun importResource(name: String, bytes: ByteArray) {
         viewModelScope.launch {
+            val before = resources.fonts.value.map { it.file }.toSet()
             val r = withContext(Dispatchers.IO) { runCatching { resources.import(name, bytes) } }
+            // Fonts are added from the text tool's font list ("Add font…"): use the new one right away.
+            resources.fonts.value.firstOrNull { it.file !in before }?.let { f -> textEdit?.let { updateTextEdit(it.spec.copy(family = f.family)) } }
             messages.tryEmit(r.fold({ "Imported $it “${name.substringBeforeLast('.')}”" }, { it.message ?: "Couldn't import $name" }))
         }
     }

@@ -16,7 +16,7 @@ import org.json.JSONObject
 data class TextSpec(
     val text: String,
     val size: Float,
-    /** Font family name as understood by Typeface.create ("sans-serif", "serif", "cursive", …). */
+    /** Font family name as understood by Typeface.create ("sans-serif", "serif", "cursive", …), a bundled font, or an imported one ("file:…"). */
     val family: String = "sans-serif",
     val bold: Boolean = false,
     val italic: Boolean = false,
@@ -42,7 +42,7 @@ data class TextSpec(
             italic -> Typeface.ITALIC
             else -> Typeface.NORMAL
         }
-        return bundledFonts[family]?.let { Typeface.create(it, style) } ?: Typeface.create(family, style)
+        return (bundledFonts[family] ?: userFonts[family])?.let { Typeface.create(it, style) } ?: Typeface.create(family, style)
     }
 
     /** What's drawn: meme text is shown in capitals (stored as typed, so editing works normally). */
@@ -230,6 +230,9 @@ data class TextSpec(
     companion object {
         /** Fonts shipped with the app (assets/fonts), by family name; set at startup. */
         @Volatile var bundledFonts: Map<String, Typeface> = emptyMap()
+
+        /** Imported fonts (see [FontRes]), by family; kept up to date by the [ResourceStore]. */
+        @Volatile var userFonts: Map<String, Typeface> = emptyMap()
 
         /** Meme text: Anton (SIL OFL), a free Impact-style face. */
         const val MEME_FONT = "anton"

@@ -1,6 +1,9 @@
 package io.github.nielstron.brushkin.ui
 
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.runtime.collectAsState
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Remove
 import androidx.compose.foundation.layout.height
@@ -247,7 +250,7 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
             .onGloballyPositioned { barTop = it.positionInRoot().y }) {
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { vm.finishText(cancel = true) }) { Icon(Icons.Rounded.Close, "Cancel text", tint = Ui.text) }
-                FontPicker(spec.family) { vm.updateTextEdit(spec.copy(family = it)) }
+                FontPicker(vm, spec.family) { vm.updateTextEdit(spec.copy(family = it)) }
                 RoundToggle("Bold", spec.bold) { vm.updateTextEdit(spec.copy(bold = !spec.bold)) }
                 RoundToggle("Italic", spec.italic) { vm.updateTextEdit(spec.copy(italic = !spec.italic)) }
                 ColorPicker(vm, "Text color", spec.color, outline = false) { c -> vm.updateTextEdit(spec.copy(color = c!!)) }
@@ -304,25 +307,44 @@ private fun RoundToggle(label: String, selected: Boolean, onClick: () -> Unit) =
     )
 }
 
-/** The current font, in itself; tapping lists the fonts, each in its own face. */
+/** The current font, in itself; tapping lists the fonts, each in its own face, then the imported ones and "Add font…". */
 @Composable
-private fun FontPicker(family: String, onPick: (String) -> Unit) {
+private fun FontPicker(vm: EditorViewModel, family: String, onPick: (String) -> Unit) {
     var open by remember { mutableStateOf(false) }
+    val imported by vm.resources.fonts.collectAsState()
     fun face(f: String) = FontFamily(io.github.nielstron.brushkin.engine.TextSpec("", 1f, f).typeface)
-    val label = FONTS.firstOrNull { it.second == family }?.first ?: "Font"
+    // A project can name an imported font this device doesn't have (or no longer has): it shows in the default face.
+    val label = FONTS.firstOrNull { it.second == family }?.first ?: imported.firstOrNull { it.family == family }?.name
+        ?: family.removePrefix(io.github.nielstron.brushkin.engine.FontRes.PREFIX).substringBeforeLast('.')
     Box {
         Row(
             Modifier.height(40.dp).clip(RoundedCornerShape(20.dp)).background(Ui.panel).border(1.dp, Ui.border, RoundedCornerShape(20.dp))
                 .clickable(onClickLabel = "Font") { open = true }.padding(start = 14.dp, end = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(label, color = Ui.text, fontSize = 15.sp, fontFamily = remember(family) { face(family) })
+            Text(label, color = Ui.text, fontSize = 15.sp, maxLines = 1, modifier = Modifier.widthIn(max = 160.dp), fontFamily = remember(family, imported) { face(family) })
             Icon(Icons.Rounded.ExpandMore, null, tint = Ui.muted, modifier = Modifier.size(20.dp))
         }
         androidx.compose.material3.DropdownMenu(open, { open = false }, containerColor = Ui.panel) {
             for ((l, f) in FONTS) androidx.compose.material3.DropdownMenuItem(
                 text = { Text(l, color = if (f == family) Ui.accent else Ui.text, fontSize = 17.sp, fontFamily = remember(f) { face(f) }) },
                 onClick = { open = false; onPick(f) },
+            )
+            if (imported.isNotEmpty()) androidx.compose.material3.HorizontalDivider(color = Ui.border)
+            for (font in imported) androidx.compose.material3.DropdownMenuItem(
+                text = { Text(font.name, color = if (font.family == family) Ui.accent else Ui.text, fontSize = 17.sp, fontFamily = remember(font) { FontFamily(font.typeface) }) },
+                onClick = { open = false; onPick(font.family) },
+                trailingIcon = {
+                    IconButton(onClick = { vm.resources.delete(font.file); vm.messages.tryEmit("Removed font “${font.name}”") }) {
+                        Icon(Icons.Rounded.Delete, "Remove font ${font.name}", tint = Ui.muted, modifier = Modifier.size(18.dp))
+                    }
+                },
+            )
+            androidx.compose.material3.HorizontalDivider(color = Ui.border)
+            androidx.compose.material3.DropdownMenuItem(
+                text = { Text("Add font…", color = Ui.text, fontSize = 15.sp) },
+                leadingIcon = { Icon(Icons.Rounded.Add, null, tint = Ui.muted, modifier = Modifier.size(18.dp)) },
+                onClick = { open = false; vm.dialog = "import" },
             )
         }
     }
