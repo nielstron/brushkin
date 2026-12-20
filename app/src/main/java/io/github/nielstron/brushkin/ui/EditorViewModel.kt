@@ -360,7 +360,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         }
     }
 
-    fun deleteResourceAsync(file: File?) {
+    fun deleteResourceAsync(file: String?) {
         if (file == null) return
         viewModelScope.launch(Dispatchers.IO) { resources.delete(file) }
     }
