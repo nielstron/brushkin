@@ -8,6 +8,18 @@ import android.graphics.Path
 import android.graphics.Typeface
 import org.json.JSONArray
 import org.json.JSONObject
+import kotlin.math.roundToInt
+
+/** How lines sit in the text box (GIMP's "Justify"). FILL stretches wrapped lines to the box width. */
+enum class Justify { LEFT, CENTER, RIGHT, FILL }
+
+/** Units a text size can be shown and typed in; physical ones go through the image's resolution. */
+enum class SizeUnit(val label: String, val perInch: Float?) {
+    PX("px", null), PT("pt", 72f), MM("mm", 25.4f), CM("cm", 2.54f), IN("in", 1f);
+
+    fun fromPx(px: Float, ppi: Float) = perInch?.let { px / ppi * it } ?: px
+    fun toPx(value: Float, ppi: Float) = perInch?.let { value / it * ppi } ?: value
+}
 
 /**
  * What an editable text layer is made of. Its pixels are always re-rendered from this, so the text
@@ -29,11 +41,21 @@ data class TextSpec(
     val pathClosed: Boolean = false,
     /** Fixed text box width (px): lines wrap inside it. Null = the box grows with the text. */
     val boxWidth: Float? = null,
-    /** Lines centered (else left-aligned). */
-    val center: Boolean = false,
+    val justify: Justify = Justify.LEFT,
     val outlineColor: Int = 0xFFFFFFFF.toInt(),
     /** Transforms applied after attaching the path, whose anchors start in document coordinates. */
     val pathMatrix: FloatArray? = null,
+    /** First-line indent of every paragraph (px); negative hangs the other lines instead. */
+    val indent: Float = 0f,
+    /** Extra space between lines (px, may be negative). */
+    val lineSpacing: Float = 0f,
+    /** Extra space between letters (px, may be negative). */
+    val letterSpacing: Float = 0f,
+    /** The font's own kerning (pair adjustments). */
+    val kerning: Boolean = true,
+    val antialias: Boolean = true,
+    /** The unit the size is shown in; [size] itself is always px. */
+    val unit: SizeUnit = SizeUnit.PX,
 ) {
     val typeface: Typeface get() {
         val style = when {
@@ -48,7 +70,41 @@ data class TextSpec(
     /** What's drawn: meme text is shown in capitals (stored as typed, so editing works normally). */
     val shown: String get() = if (family == MEME_FONT) String(text.map { it.uppercaseChar() }.toCharArray()) else text
 
-    fun paint() = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = this@TextSpec.typeface; textSize = size; color = this@TextSpec.color }
+    fun paint() = Paint(if (antialias) Paint.ANTI_ALIAS_FLAG else 0).apply {
+        typeface = this@TextSpec.typeface; textSize = size; color = this@TextSpec.color
+        letterSpacing = this@TextSpec.letterSpacing / size
+        if (!kerning) fontFeatureSettings = "'kern' 0"
+    }
+
+    /** The settings that carry over to the next new text, like GIMP's text tool options. */
+    fun withOptionsOf(o: TextSpec) = copy(justify = o.justify, indent = o.indent, lineSpacing = o.lineSpacing, letterSpacing = o.letterSpacing,
+        kerning = o.kerning, antialias = o.antialias, unit = o.unit)
+
+    /** Scales everything measured in px (pinching the text box). */
+    fun scaled(k: Float) = copy(size = size * k, boxWidth = boxWidth?.let { it * k }, indent = indent * k, lineSpacing = lineSpacing * k, letterSpacing = letterSpacing * k)
+
+    /**
+     * The lines laid out inside the box's padding: wrapped to a fixed box, else as wide as the widest
+     * paragraph. Indents apply to each paragraph, as in GIMP (and the on-canvas editor).
+     */
+    private fun layout(p: Paint): android.text.StaticLayout {
+        val tp = android.text.TextPaint(p)
+        val first = maxOf(indent, 0f).roundToInt(); val rest = maxOf(-indent, 0f).roundToInt()
+        val text = android.text.SpannableString(shown)
+        if (first != 0 || rest != 0) text.setSpan(android.text.style.LeadingMarginSpan.Standard(first, rest), 0, text.length, android.text.Spanned.SPAN_INCLUSIVE_INCLUSIVE)
+        val pad = size * 0.15f
+        val inner = boxWidth?.let { (it - pad * 2).toInt() }
+            ?: (shown.split('\n').maxOf { kotlin.math.ceil(android.text.Layout.getDesiredWidth(it, tp)).toInt() } + first + 1)
+        val align = when (justify) {
+            Justify.CENTER -> android.text.Layout.Alignment.ALIGN_CENTER
+            Justify.RIGHT -> android.text.Layout.Alignment.ALIGN_OPPOSITE
+            else -> android.text.Layout.Alignment.ALIGN_NORMAL
+        }
+        return android.text.StaticLayout.Builder.obtain(text, 0, text.length, tp, inner.coerceAtLeast(1)).setAlignment(align).setIncludePad(false)
+            .setLineSpacing(lineSpacing, 1f)
+            .setJustificationMode(if (justify == Justify.FILL) android.text.Layout.JUSTIFICATION_MODE_INTER_WORD else android.text.Layout.JUSTIFICATION_MODE_NONE)
+            .build()
+    }
 
     fun matrix() = Matrix().apply { setValues(matrix) }
 
@@ -61,6 +117,9 @@ data class TextSpec(
         return positioned.copy(pathMatrix = FloatArray(9).also { m.getValues(it) })
     }
 
+    /** The box's width (px): fixed, or as wide as the widest paragraph plus padding. */
+    fun outerWidth(): Float = boxWidth ?: (layout(paint()).width + size * 0.15f * 2)
+
     /** The text rendered unpositioned (for placing as a floating layer). */
     fun renderBox(): Bitmap {
         val (w, h, draw) = prepareBox(linearText = false)
@@ -69,46 +128,20 @@ data class TextSpec(
         return bmp
     }
 
+    /** The box's size and how to draw it at its origin; [linearText] for drawing under a scaling transform. */
     private fun prepareBox(linearText: Boolean): Triple<Int, Int, (Canvas) -> Unit> {
-        val flags = if (linearText) Paint.ANTI_ALIAS_FLAG or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG else Paint.ANTI_ALIAS_FLAG
-        val basePaint = Paint(flags).apply { typeface = this@TextSpec.typeface; textSize = size; color = this@TextSpec.color }
-        val bw = boxWidth
-        if (bw != null) {
-            // Fixed box: wrap lines like GIMP's fixed text boxes.
-            val tp = android.text.TextPaint(basePaint)
-            val pad = size * 0.15f
-            val inner = (bw - pad * 2).toInt().coerceAtLeast(1)
-            val align = if (center) android.text.Layout.Alignment.ALIGN_CENTER else android.text.Layout.Alignment.ALIGN_NORMAL
-            val layout = android.text.StaticLayout.Builder.obtain(shown, 0, shown.length, tp, inner).setAlignment(align).setIncludePad(false).build()
-            val w = bw.toInt().coerceAtLeast(1)
-            val h = (layout.height + pad * 2).toInt().coerceAtLeast(1)
-            val outLayout = if (outline) {
-                val op = android.text.TextPaint(outlinePaint(tp))
-                android.text.StaticLayout.Builder.obtain(shown, 0, shown.length, op, inner).setAlignment(align).setIncludePad(false).build()
-            } else null
-            return Triple(w, h) { c ->
-                c.save()
-                c.translate(pad, pad)
-                outLayout?.draw(c)
-                layout.draw(c)
-                c.restore()
-            }
-        }
-        val lines = shown.split('\n')
-        val fm = basePaint.fontMetrics
-        val lineH = fm.descent - fm.ascent
+        val p = paint().apply { if (linearText) flags = flags or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG }
+        val layout = layout(p)
+        val outLayout = if (outline) layout(outlinePaint(p)) else null
         val pad = size * 0.15f
-        val widest = lines.maxOf { basePaint.measureText(it) }
-        val w = (widest + pad * 2).toInt().coerceAtLeast(1)
-        val h = (lineH * lines.size + pad * 2).toInt().coerceAtLeast(1)
-        val outPaint = if (outline) outlinePaint(basePaint) else null
+        val w = (boxWidth?.toInt() ?: (layout.width + pad * 2).toInt()).coerceAtLeast(1)
+        val h = (layout.height + pad * 2).toInt().coerceAtLeast(1)
         return Triple(w, h) { c ->
-            lines.forEachIndexed { i, line ->
-                val y = pad - fm.ascent + i * lineH
-                val x = pad + if (center) (widest - basePaint.measureText(line)) / 2 else 0f
-                if (outPaint != null) c.drawText(line, x, y, outPaint)
-                c.drawText(line, x, y, basePaint)
-            }
+            c.save()
+            c.translate(pad, pad)
+            outLayout?.draw(c)
+            layout.draw(c)
+            c.restore()
         }
     }
 
@@ -170,7 +203,13 @@ data class TextSpec(
         path?.let { put("path", JSONArray(it.map { v -> v.toDouble() })) }; put("pathClosed", pathClosed)
         pathMatrix?.let { put("pathMatrix", JSONArray(it.map { v -> v.toDouble() })) }
         boxWidth?.let { put("boxWidth", it.toDouble()) }
-        if (center) put("center", true)
+        if (justify != Justify.LEFT) put("justify", justify.name)
+        if (indent != 0f) put("indent", indent.toDouble())
+        if (lineSpacing != 0f) put("lineSpacing", lineSpacing.toDouble())
+        if (letterSpacing != 0f) put("letterSpacing", letterSpacing.toDouble())
+        if (!kerning) put("kerning", false)
+        if (!antialias) put("antialias", false)
+        if (unit != SizeUnit.PX) put("unit", unit.name)
         if (outlineColor != 0xFFFFFFFF.toInt()) put("outlineColor", outlineColor)
     }.toString()
 
@@ -188,9 +227,15 @@ data class TextSpec(
             sameFloats(path, other.path) &&
             pathClosed == other.pathClosed &&
             sameNullableFloat(boxWidth, other.boxWidth) &&
-            center == other.center &&
+            justify == other.justify &&
             outlineColor == other.outlineColor &&
-            sameFloats(pathMatrix, other.pathMatrix)
+            sameFloats(pathMatrix, other.pathMatrix) &&
+            sameFloat(indent, other.indent) &&
+            sameFloat(lineSpacing, other.lineSpacing) &&
+            sameFloat(letterSpacing, other.letterSpacing) &&
+            kerning == other.kerning &&
+            antialias == other.antialias &&
+            unit == other.unit
     }
 
     override fun hashCode(): Int {
@@ -205,9 +250,15 @@ data class TextSpec(
         h = 31 * h + floatsHash(path)
         h = 31 * h + pathClosed.hashCode()
         h = 31 * h + (boxWidth?.let(::normFloatHash) ?: 0)
-        h = 31 * h + center.hashCode()
+        h = 31 * h + justify.hashCode()
         h = 31 * h + outlineColor
         h = 31 * h + floatsHash(pathMatrix)
+        h = 31 * h + normFloatHash(indent)
+        h = 31 * h + normFloatHash(lineSpacing)
+        h = 31 * h + normFloatHash(letterSpacing)
+        h = 31 * h + kerning.hashCode()
+        h = 31 * h + antialias.hashCode()
+        h = 31 * h + unit.hashCode()
         return h
     }
 
@@ -245,8 +296,13 @@ data class TextSpec(
                 o.optInt("color", 0xFF000000.toInt()), o.optBoolean("outline"), floats(o.getJSONArray("matrix")),
                 o.optJSONArray("path")?.let { floats(it) }, o.optBoolean("pathClosed"),
                 if (o.has("boxWidth")) o.getDouble("boxWidth").toFloat() else null,
-                center = o.optBoolean("center"), outlineColor = o.optInt("outlineColor", 0xFFFFFFFF.toInt()),
+                // Before "justify", lines could only be centered.
+                justify = if (o.has("justify")) Justify.valueOf(o.getString("justify")) else if (o.optBoolean("center")) Justify.CENTER else Justify.LEFT,
+                outlineColor = o.optInt("outlineColor", 0xFFFFFFFF.toInt()),
                 pathMatrix = o.optJSONArray("pathMatrix")?.let { floats(it) },
+                indent = o.optDouble("indent", 0.0).toFloat(), lineSpacing = o.optDouble("lineSpacing", 0.0).toFloat(),
+                letterSpacing = o.optDouble("letterSpacing", 0.0).toFloat(), kerning = o.optBoolean("kerning", true),
+                antialias = o.optBoolean("antialias", true), unit = if (o.has("unit")) SizeUnit.valueOf(o.getString("unit")) else SizeUnit.PX,
             )
         }.getOrNull()
     }

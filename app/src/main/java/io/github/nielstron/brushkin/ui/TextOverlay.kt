@@ -1,6 +1,18 @@
 package io.github.nielstron.brushkin.ui
 
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.FormatAlignCenter
+import androidx.compose.material.icons.rounded.FormatAlignJustify
+import androidx.compose.material.icons.automirrored.rounded.FormatAlignLeft
+import androidx.compose.material.icons.automirrored.rounded.FormatAlignRight
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.em
+import io.github.nielstron.brushkin.engine.Justify
+import io.github.nielstron.brushkin.engine.SizeUnit
+import io.github.nielstron.brushkin.engine.TextSpec
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.runtime.collectAsState
 import androidx.compose.foundation.layout.widthIn
@@ -97,6 +109,9 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
     var moving by remember { mutableStateOf(false) }
     LaunchedEffect(te.layerId, moving) { if (!moving) focus.requestFocus() }
     val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    // GIMP's text tool options (justify, indent, spacing, kerning, antialiasing), above the style bar.
+    var options by remember { mutableStateOf(false) }
+    val ppi = vm.engine.info.collectAsState().value.exportMetadata.resolution.toFloat()
 
     Box(Modifier.fillMaxSize()) {
         // Keep the text being typed in view: above the keyboard and the style bar, below the top bar.
@@ -126,7 +141,13 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
                 .wrapContentSize(Alignment.TopStart, unbounded = true),
         ) {
             var fieldSize by remember { mutableStateOf(IntSize.Zero) }
-            val boxW = spec.boxWidth?.let { with(density) { (it * scale).toDp() } }
+            // The field gets the layer's box width: Compose would make it at least ten "H"s wide, which
+            // moves centered and right-aligned lines. A little slack keeps lines from wrapping on rounding
+            // differences, and the field shifts so that slack doesn't move the lines either.
+            val autoW = if (spec.boxWidth == null && spec.text.isNotEmpty()) remember(spec) { spec.outerWidth() } else null
+            val slack = if (autoW != null) autoW * scale * 0.03f + with(density) { 4.dp.toPx() } else 0f
+            val boxW = (spec.boxWidth ?: autoW)?.let { with(density) { (it * scale + slack).toDp() } }
+            val shift = when (spec.justify) { Justify.CENTER -> slack / 2; Justify.RIGHT -> slack; else -> 0f }
             BasicTextField(
                 value = spec.text,
                 onValueChange = { vm.updateTextEdit(spec.copy(text = it)) },
@@ -141,10 +162,25 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
                     fontWeight = if (spec.bold) FontWeight.Bold else FontWeight.Normal,
                     fontStyle = if (spec.italic) FontStyle.Italic else FontStyle.Normal,
                     shadow = if (spec.outline) Shadow(Color(spec.outlineColor), Offset.Zero, 6f) else null,
-                    textAlign = if (spec.center) androidx.compose.ui.text.style.TextAlign.Center else androidx.compose.ui.text.style.TextAlign.Start,
+                    textAlign = when (spec.justify) {
+                        Justify.LEFT -> androidx.compose.ui.text.style.TextAlign.Start
+                        Justify.CENTER -> androidx.compose.ui.text.style.TextAlign.Center
+                        Justify.RIGHT -> androidx.compose.ui.text.style.TextAlign.End
+                        Justify.FILL -> androidx.compose.ui.text.style.TextAlign.Justify
+                    },
+                    // The same spacing the layer is rendered with (TextSpec.layout): letters in em, indents per
+                    // paragraph, extra line spacing below each line.
+                    letterSpacing = (spec.letterSpacing / spec.size).em,
+                    textIndent = androidx.compose.ui.text.style.TextIndent(
+                        with(density) { (maxOf(spec.indent, 0f) * scale).toSp() }, with(density) { (maxOf(-spec.indent, 0f) * scale).toSp() }),
+                    lineHeight = if (spec.lineSpacing == 0f) androidx.compose.ui.unit.TextUnit.Unspecified
+                        else with(density) { (spec.paint().fontMetrics.let { it.descent - it.ascent } + spec.lineSpacing).coerceAtLeast(1f).times(scale).toSp() },
+                    lineHeightStyle = androidx.compose.ui.text.style.LineHeightStyle(
+                        androidx.compose.ui.text.style.LineHeightStyle.Alignment.Top, androidx.compose.ui.text.style.LineHeightStyle.Trim.None),
+                    fontFeatureSettings = if (spec.kerning) null else "'kern' 0",
                 ),
                 cursorBrush = SolidColor(Ui.accent),
-                modifier = (if (boxW != null) Modifier.width(boxW) else Modifier)
+                modifier = Modifier.offset { IntOffset(-shift.roundToInt(), 0) }.then(if (boxW != null) Modifier.width(boxW) else Modifier)
                     .onSizeChanged { fieldSize = it; fieldH = it.height; fieldW = it.width }
                     // Move mode: a thicker dashed outline shows the box can be dragged.
                     .then(
@@ -233,12 +269,12 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
                     if (rotation != 0f) tm.postRotate(rotation * yDirection, pts[2], pts[3])
                     var s = latest
                     if (zoom != 1f) {
-                        // Scale the text (and a fixed box) around the fingers.
+                        // Scale the text (a fixed box, indent and spacing too) around the fingers.
                         val z = zoom.coerceIn(0.5f, 2f)
                         val newSize = (latest.size * z).coerceIn(8f, 2000f); val k = newSize / latest.size
                         val o = floatArrayOf(0f, 0f); tm.mapPoints(o)
                         tm.postTranslate((pts[2] - o[0]) * (1 - k), (pts[3] - o[1]) * (1 - k))
-                        s = s.copy(size = newSize, boxWidth = latest.boxWidth?.let { it * k })
+                        s = s.scaled(k)
                     }
                     vm.updateTextEdit(s.withMatrix(tm))
                 }
@@ -248,6 +284,7 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
         // Style bar, riding on top of the keyboard. Icons instead of words so it stays compact.
         Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().imePadding().navigationBarsPadding().background(Ui.panel)
             .onGloballyPositioned { barTop = it.positionInRoot().y }) {
+            if (options) TextOptions(spec) { vm.updateTextEdit(it) }
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = { vm.finishText(cancel = true) }) { Icon(Icons.Rounded.Close, "Cancel text", tint = Ui.text) }
                 FontPicker(vm, spec.family) { vm.updateTextEdit(spec.copy(family = it)) }
@@ -262,9 +299,10 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
             Row(Modifier.weight(1f).horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                 // Move, scale and rotate: drag the box, pinch and twist (keyboard hidden meanwhile).
                 RoundIcon(ToolIcons.move, "Move, scale and rotate", moving) { moving = !moving; if (moving) focusManager.clearFocus() }
-                RoundIcon(Icons.Rounded.Remove, "Smaller", false) { vm.updateTextEdit(spec.copy(size = (spec.size / 1.15f).coerceAtLeast(8f))) }
-                Text("${spec.size.roundToInt()} px", color = Ui.text, fontSize = 13.sp, fontFamily = Ui.mono)
-                RoundIcon(Icons.Rounded.Add, "Larger", false) { vm.updateTextEdit(spec.copy(size = (spec.size * 1.15f).coerceAtMost(2000f))) }
+                RoundIcon(Icons.Rounded.Remove, "Smaller", false) { vm.updateTextEdit(spec.copy(size = (spec.size / 1.15f).coerceAtLeast(MIN_TEXT))) }
+                SizeField(spec, ppi) { vm.updateTextEdit(it) }
+                RoundIcon(Icons.Rounded.Add, "Larger", false) { vm.updateTextEdit(spec.copy(size = (spec.size * 1.15f).coerceAtMost(MAX_TEXT))) }
+                RoundIcon(Icons.Rounded.Tune, "Text options", options) { options = !options }
                 if (spec.boxWidth != null) Chip("Auto width", false) { vm.updateTextEdit(spec.copy(boxWidth = null)) }
                 if (vm.path.anchors.size >= 2) Chip("Follow path", spec.path != null) {
                     vm.updateTextEdit(
@@ -282,6 +320,104 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
                     Text(" Done", color = Ui.onAccent, fontWeight = FontWeight.SemiBold)
                 }
             }
+        }
+    }
+}
+
+private const val MIN_TEXT = 1f
+private const val MAX_TEXT = 2000f
+
+/**
+ * A number to type, shown with [decimals]; [onValue] gets each valid entry while typing. Tapping it
+ * selects the number, so typing replaces it.
+ */
+@Composable
+private fun NumberField(value: Float, decimals: Int, label: String, width: androidx.compose.ui.unit.Dp, onValue: (Float) -> Unit) {
+    fun format(v: Float) = if (decimals == 0) v.roundToInt().toString() else "%.${decimals}f".format(java.util.Locale.ROOT, v).trimEnd('0').trimEnd('.')
+    fun all(t: String) = androidx.compose.ui.text.input.TextFieldValue(t, androidx.compose.ui.text.TextRange(0, t.length))
+    var field by remember { mutableStateOf(androidx.compose.ui.text.input.TextFieldValue(format(value))) }
+    var focused by remember { mutableStateOf(false) }
+    var typed by remember { mutableStateOf<Float?>(null) }
+    // The tap that focuses the field then places the cursor: that placement selects everything instead.
+    var tapped by remember { mutableStateOf(false) }
+    // Changed elsewhere (+/−, pinching, another unit): show it. A value that is what was just typed
+    // (up to unit conversion) keeps the text as typed.
+    LaunchedEffect(value, decimals) {
+        val t = typed
+        if (!focused || t == null || kotlin.math.abs(t - value) > 1e-3f * maxOf(1f, kotlin.math.abs(value)))
+            field = if (focused) all(format(value)) else androidx.compose.ui.text.input.TextFieldValue(format(value))
+    }
+    BasicTextField(
+        field, { f ->
+            if (f.text == field.text && tapped) { tapped = false; field = all(f.text); return@BasicTextField }
+            tapped = false
+            if (f.text != field.text) f.text.replace(',', '.').toFloatOrNull()?.let { typed = it; onValue(it) }
+            field = f
+        },
+        singleLine = true,
+        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal,
+            imeAction = androidx.compose.ui.text.input.ImeAction.Done),
+        textStyle = TextStyle(color = Ui.text, fontSize = 14.sp, fontFamily = Ui.mono, textAlign = androidx.compose.ui.text.style.TextAlign.End),
+        cursorBrush = SolidColor(Ui.accent),
+        modifier = Modifier.width(width).height(40.dp).clip(RoundedCornerShape(10.dp)).background(Ui.panel2).border(1.dp, if (focused) Ui.accent else Ui.border, RoundedCornerShape(10.dp))
+            .onFocusChanged {
+                if (it.isFocused && !focused) { typed = null; tapped = true; field = all(format(value)) }
+                if (!it.isFocused) field = androidx.compose.ui.text.input.TextFieldValue(format(value))
+                focused = it.isFocused
+            }
+            .semantics { contentDescription = label }
+            .padding(horizontal = 8.dp, vertical = 10.dp),
+    )
+}
+
+/** The text size, typed in its unit (px, pt, mm, cm, in), and the unit to show it in. */
+@Composable
+private fun SizeField(spec: TextSpec, ppi: Float, onChange: (TextSpec) -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val shown = spec.unit.fromPx(spec.size, ppi)
+    NumberField(shown, if (spec.unit == SizeUnit.PX) 0 else 2, "Text size in ${spec.unit.label}", 64.dp) { v ->
+        val px = spec.unit.toPx(v, ppi)
+        if (px in MIN_TEXT..MAX_TEXT) onChange(spec.copy(size = px))
+    }
+    Box {
+        Text(spec.unit.label, color = Ui.text, fontSize = 13.sp, fontFamily = Ui.mono,
+            modifier = Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClickLabel = "Size unit") { menu = true }.padding(horizontal = 6.dp, vertical = 10.dp))
+        androidx.compose.material3.DropdownMenu(menu, { menu = false }, containerColor = Ui.panel) {
+            for (u in SizeUnit.entries) androidx.compose.material3.DropdownMenuItem(
+                text = { Text(u.label + if (u.perInch != null) "  (at ${ppi.roundToInt()} ppi)" else "", color = if (u == spec.unit) Ui.accent else Ui.text) },
+                onClick = { menu = false; onChange(spec.copy(unit = u)) },
+            )
+        }
+    }
+}
+
+/** GIMP's text tool options: justify, indent, line and letter spacing (px), kerning and antialiasing. */
+@Composable
+private fun TextOptions(spec: TextSpec, onChange: (TextSpec) -> Unit) = Column(
+    Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text("Justify", color = Ui.muted, fontSize = 13.sp, modifier = Modifier.width(96.dp))
+        for ((j, icon) in listOf(
+            Justify.LEFT to Icons.AutoMirrored.Rounded.FormatAlignLeft, Justify.CENTER to Icons.Rounded.FormatAlignCenter,
+            Justify.RIGHT to Icons.AutoMirrored.Rounded.FormatAlignRight, Justify.FILL to Icons.Rounded.FormatAlignJustify,
+        )) RoundIcon(icon, "Justify ${j.name.lowercase()}", spec.justify == j) { onChange(spec.copy(justify = j)) }
+    }
+    @Composable
+    fun Spacing(label: String, value: Float, change: (Float) -> TextSpec) = Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = Ui.muted, fontSize = 13.sp, modifier = Modifier.width(96.dp))
+        NumberField(value, 1, "$label in px", 80.dp) { onChange(change(it.coerceIn(-1000f, 1000f))) }
+        Text(" px", color = Ui.muted, fontSize = 13.sp, fontFamily = Ui.mono)
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Spacing("Indent", spec.indent) { spec.copy(indent = it) }
+            Spacing("Line spacing", spec.lineSpacing) { spec.copy(lineSpacing = it) }
+            Spacing("Letter spacing", spec.letterSpacing) { spec.copy(letterSpacing = it) }
+        }
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Chip("Kerning", spec.kerning) { onChange(spec.copy(kerning = !spec.kerning)) }
+            Chip("Antialiasing", spec.antialias) { onChange(spec.copy(antialias = !spec.antialias)) }
         }
     }
 }

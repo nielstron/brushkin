@@ -477,6 +477,8 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     /** On-canvas text being typed: the layer it edits (null = new) and its current spec. */
     class TextEdit(val layerId: Long?, val spec: io.github.nielstron.brushkin.engine.TextSpec)
     var textEdit by mutableStateOf<TextEdit?>(null)
+    /** The last text's options (justify, spacing, kerning, unit…), which new text starts with. */
+    private var textOptions: io.github.nielstron.brushkin.engine.TextSpec? = null
 
     /** Text tool tap: edit the text layer under the finger, or start new text there. */
     fun textToolTap(x: Float, y: Float) {
@@ -490,7 +492,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
             "", size,
             when (preset) { "Title" -> "serif"; "hello" -> "cursive"; else -> "sans-serif" },
             bold = preset == "Title" || preset == "hello", color = fg,
-        )
+        ).let { s -> textOptions?.let { s.withOptionsOf(it) } ?: s }
         // The tap marks the first line's baseline-ish top-left, like GIMP.
         val pad = size * 0.15f
         textEdit = TextEdit(null, spec.withMatrix(android.graphics.Matrix().apply { setTranslate(x - pad, y - pad) }))
@@ -509,7 +511,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         val pad = size * 0.15f
         val spec = io.github.nielstron.brushkin.engine.TextSpec(
             "", size, io.github.nielstron.brushkin.engine.TextSpec.MEME_FONT, color = android.graphics.Color.WHITE,
-            outline = true, outlineColor = android.graphics.Color.BLACK, center = true,
+            outline = true, outlineColor = android.graphics.Color.BLACK, justify = io.github.nielstron.brushkin.engine.Justify.CENTER,
         )
         textEdit = TextEdit(null, spec.withMatrix(android.graphics.Matrix().apply { setTranslate(x - pad, y - pad) }))
     }
@@ -541,6 +543,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         engine.hiddenLayerId = -1
         if (cancel) return
         val spec = te.spec
+        if (spec.family != io.github.nielstron.brushkin.engine.TextSpec.MEME_FONT) textOptions = spec
         when {
             te.layerId != null && spec.text.isBlank() -> engine.deleteLayer(te.layerId)
             te.layerId != null -> engine.updateTextLayer(te.layerId, spec)
