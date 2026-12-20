@@ -44,6 +44,8 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
@@ -316,6 +318,8 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
                         }
                         if (info.hasSelection) {
                             Item("Invert selection", ToolIcons.fuzzy) { vm.engine.selectInvert() }
+                            Item("Grow selection…", Icons.Rounded.OpenInFull) { vm.dialog = "grow" }
+                            Item("Shrink selection…", Icons.Rounded.CloseFullscreen) { vm.dialog = "shrink" }
                             Item("Crop to selection", ToolIcons.crop) { vm.engine.cropToSelection() }
                         }
                     }
