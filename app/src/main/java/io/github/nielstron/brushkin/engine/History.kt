@@ -85,14 +85,16 @@ class TileDiff(val target: TiledBitmap, changes: Map<Int, Pair<Bitmap?, Bitmap?>
         whole = kept; patches = made
     }
 
+    // Whole tiles come back as the same bitmap, which caches compare along with the version: bumping
+    // the version too would upload and filter unchanged tiles again.
     fun undo() {
-        for ((i, c) in whole) { target.tiles[i] = c.first; target.touched(i) }
+        for ((i, c) in whole) target.tiles[i] = c.first
         if (patches.isEmpty()) return
         val scratch = IntArray(TILE * TILE)
         for ((i, p) in patches) { target.tiles[i] = p.swapped(target.tiles[i], target.fill, p.beforeMissing, scratch); target.touched(i) }
     }
     fun redo() {
-        for ((i, c) in whole) { target.tiles[i] = c.second; target.touched(i) }
+        for ((i, c) in whole) target.tiles[i] = c.second
         if (patches.isEmpty()) return
         val scratch = IntArray(TILE * TILE)
         for ((i, p) in patches) { target.tiles[i] = p.swapped(target.tiles[i], target.fill, p.afterMissing, scratch); target.touched(i) }

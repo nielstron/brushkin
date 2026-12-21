@@ -622,19 +622,16 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     }
 
     fun strokePath() {
-        if (path.anchors.size < 2) { messages.tryEmit("Add at least two points"); return }
-        val copy = PathEdit().also { it.anchors.addAll(path.anchors); it.closed = path.closed }
+        // Queued on the engine before returning: later edits, tab switches or strokes must come after it.
+        val pts = path.sample()
+        if (pts.size < 2) { messages.tryEmit("Add at least two points"); return }
         val brush = lastPaintTool
         val s = brushSettings.value[brush] ?: BrushSettings()
-        viewModelScope.launch {
-            val pts = withContext(Dispatchers.Default) { copy.sample() }
-            if (pts.size < 2) { messages.tryEmit("Add at least two points"); return@launch }
-            val first = pts.first()
-            beginPaintStroke(PointF(first.x, first.y), brush.paint ?: PaintTool.BRUSH,
-                s.copy(smoothing = 0f, pressureSize = false, pressureOpacity = false), brush)
-            pts.chunked(256).forEach { engine.strokeAdd(it) }
-            engine.strokeEnd()
-        }
+        val first = pts.first()
+        beginPaintStroke(PointF(first.x, first.y), brush.paint ?: PaintTool.BRUSH,
+            s.copy(smoothing = 0f, pressureSize = false, pressureOpacity = false), brush)
+        pts.chunked(256).forEach { engine.strokeAdd(it) }
+        engine.strokeEnd()
     }
 
     /** The canvas on screen, while there is one (its zoom and position are kept per tab). */

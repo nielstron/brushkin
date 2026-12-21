@@ -104,7 +104,6 @@ class MainActivity : ComponentActivity(), FileActions {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        setIntent(intent)
         when (intent.action) {
             Intent.ACTION_MAIN -> if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) vm.offerFirstUseTour()
             Intent.ACTION_VIEW, Intent.ACTION_SEND -> {

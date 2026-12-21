@@ -693,7 +693,7 @@ class Engine {
             for ((l, out) in outputs) {
                 if (afterEffects) next = next.replace(next.find(l.id)!!.copy(effects = emptyList()))
                 val changes = HashMap<Int, Pair<Bitmap?, Bitmap?>>()
-                for (i in out.tiles.indices) { val a = l.pixels.tiles[i]; val b = out.tiles[i]; if (a !== b) { changes[i] = a to b; l.pixels.tiles[i] = b; l.pixels.touched(i) } }
+                for (i in out.tiles.indices) { val a = l.pixels.tiles[i]; val b = out.tiles[i]; if (a !== b) { changes[i] = a to b; l.pixels.tiles[i] = b } }
                 diffs.add(TileDiff(l.pixels, changes))
                 // Filtered text is pixels now.
                 if (l.text != null) next = next.replace(next.find(l.id)!!.copy(text = null))
@@ -1274,7 +1274,7 @@ class Engine {
         val changes = HashMap<Int, Pair<Bitmap?, Bitmap?>>()
         for (i in px.tiles.indices) {
             val a = target.tiles[i]; val b = px.tiles[i]
-            if (a !== b) { changes[i] = a to b; target.tiles[i] = b; target.touched(i) }
+            if (a !== b) { changes[i] = a to b; target.tiles[i] = b }
         }
         record(name, before, listOf(TileDiff(target, changes)))
     }

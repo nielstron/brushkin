@@ -53,7 +53,8 @@ class PickModeTest {
                 if (drag) touch(MotionEvent.ACTION_MOVE, 20, 96f, 72f)
                 touch(MotionEvent.ACTION_UP, 40, if (drag) 96f else 16f, if (drag) 72f else 16f)
             }
-            withContext(Dispatchers.Main) { vm.pickMode = true; vm.fg = Color.BLUE }
+            // On an image this small every point is near an edge.
+            withContext(Dispatchers.Main) { vm.snapCanvasEdges = false; vm.pickMode = true; vm.fg = Color.BLUE }
             gesture(Tool.BRUSH, drag = false)
             withContext(Dispatchers.Main) {
                 withTimeout(5000) { while (vm.recentColors.first() != Color.RED) delay(10) }

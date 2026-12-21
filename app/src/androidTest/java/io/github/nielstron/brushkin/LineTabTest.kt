@@ -32,6 +32,7 @@ class LineTabTest {
         try {
             val view = withContext(Dispatchers.Main) {
                 vm.selectTool(Tool.PENCIL)
+                vm.snapCanvasEdges = false // On an image this small every point is near an edge.
                 vm.fg = Color.BLACK
                 vm.settings = vm.settings.copy(size = 6f, hardness = 1f, smoothing = 0f)
                 CanvasView(context, vm).apply { layout(0, 0, 128, 128) }
