@@ -329,7 +329,7 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
 
         androidx.compose.runtime.LaunchedEffect(vm.showGrid, vm.gridSize, vm.showRulers, vm.symmetryKind, vm.symmetrySegments) { holder.view?.invalidate() }
         // Sticker tool: redraw the preview when the selection or the look changes (restarting drops stale work).
-        androidx.compose.runtime.LaunchedEffect(vm.tool, info.version, info.hasSelection, info.floating, vm.stickerOutline, vm.stickerColor, vm.stickerShadow) {
+        androidx.compose.runtime.LaunchedEffect(vm.tool, info.version, info.hasSelection, info.floating, vm.stickerOutline, vm.stickerColor, vm.stickerShadow, vm.aiWholeImage) {
             if (vm.tool != Tool.STICKER && vm.stickerPreview == null) return@LaunchedEffect
             kotlinx.coroutines.delay(30)
             vm.refreshStickerPreview()
@@ -720,6 +720,7 @@ private fun VerticalSlider(value: Float, fill: Color, label: String, height: Dp,
 /** Object selection: while an object is being picked, taps add to it (Include) or take away from it (Exclude). */
 @Composable
 private fun androidx.compose.foundation.layout.RowScope.ObjectChips(vm: EditorViewModel, holder: CanvasHolder?, removeChip: Boolean) {
+    AiTargetChips(vm)
     Chip("Whole foreground", false) { vm.selectForeground() }
     if (removeChip) Chip("Remove object", false) { vm.removeObject() }
 }
@@ -727,6 +728,7 @@ private fun androidx.compose.foundation.layout.RowScope.ObjectChips(vm: EditorVi
 /** Sticker tool: how to start, or (with an object picked) the outline and shadow of the sticker. */
 @Composable
 private fun androidx.compose.foundation.layout.RowScope.StickerChips(vm: EditorViewModel, hasSelection: Boolean) {
+    AiTargetChips(vm)
     if (!hasSelection) {
         Chip("Whole foreground", false) { vm.selectForeground() }
         Text("Draw around the object, or tap it", color = Ui.muted, fontSize = 13.sp, maxLines = 1,
@@ -775,6 +777,10 @@ private fun StickerBar(vm: EditorViewModel) {
         Action("Export", Icons.Rounded.IosShare, true, EditorViewModel.StickerTarget.EXPORT)
     }
 }
+
+/** Whether the AI tools look at the active layer or the whole image. */
+@Composable
+internal fun AiTargetChips(vm: EditorViewModel) = TargetChips(!vm.aiWholeImage) { vm.changeAiTarget(!it) }
 
 /** Whether a transform acts on the active layer or the whole image. */
 @Composable

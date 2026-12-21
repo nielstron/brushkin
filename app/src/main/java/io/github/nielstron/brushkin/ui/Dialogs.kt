@@ -698,8 +698,9 @@ private fun DepthOfFieldPanel(vm: EditorViewModel, close: () -> Unit) {
     var range by remember { mutableStateOf(0.15f) }
     fun build(): io.github.nielstron.brushkin.engine.Filter {
         val f = vm.dofFocus ?: android.graphics.PointF(info.width / 2f, info.height / 2f)
+        val depth = vm.depthMap ?: map // Replaced when the depth is estimated from the other source.
         // Strongest blur: up to 4% of the image's long side.
-        return io.github.nielstron.brushkin.engine.DepthBlurFilter(map.values, map.side, map.side, f.x / info.width, f.y / info.height, strength * longSide * 0.04f, range)
+        return io.github.nielstron.brushkin.engine.DepthBlurFilter(depth.values, depth.side, depth.side, f.x / info.width, f.y / info.height, strength * longSide * 0.04f, range)
     }
     // No Apply step: the previewed blur is kept when the panel closes (undo takes it back);
     // with no blur, closing changes nothing.
@@ -712,7 +713,7 @@ private fun DepthOfFieldPanel(vm: EditorViewModel, close: () -> Unit) {
     fun reset() { strength = 0.5f; range = 0.15f; vm.dofFocus = android.graphics.PointF(info.width / 2f, info.height / 2f) }
     LaunchedEffect(Unit) { e.filterBegin() }
     androidx.compose.runtime.DisposableEffect(Unit) { onDispose { finish() } }
-    LaunchedEffect(vm.dofFocus, strength, range) { e.filterPreview(build()) }
+    LaunchedEffect(vm.dofFocus, strength, range, map) { e.filterPreview(build()) }
     BackHandler { finish(); close() }
     Box(Modifier.fillMaxSize()) {
         Column(
@@ -726,6 +727,10 @@ private fun DepthOfFieldPanel(vm: EditorViewModel, close: () -> Unit) {
                 IconButton(onClick = { finish(); close() }) { Icon(androidx.compose.material.icons.Icons.Rounded.Check, "Done (keeps the result)", tint = Ui.accent) }
             }
             Text("Touch the image to choose what stays sharp", color = Ui.muted, fontSize = 13.sp, modifier = Modifier.padding(vertical = 6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Depth from", color = Ui.muted, fontSize = 13.sp, modifier = Modifier.padding(start = 4.dp))
+                AiTargetChips(vm)
+            }
             LabeledSlider("Blur", strength, 0f..1f, "${(strength * 100).roundToInt()}%", { strength = it })
             LabeledSlider("Sharp depth range", range, 0f..1f, "${(range * 100).roundToInt()}%", { range = it })
         }

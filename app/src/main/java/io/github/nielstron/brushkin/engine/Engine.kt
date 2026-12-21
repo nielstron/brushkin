@@ -2011,6 +2011,15 @@ class Engine {
 
     suspend fun flattened(background: Int? = null): Bitmap = withContext(dispatcher) { Compositor.flatten(stack, background) }
 
+    /**
+     * The active layer (or group) by itself, canvas-sized: with its mask and effects, but whatever its
+     * opacity, blend mode and visibility, and without the layers around it.
+     */
+    suspend fun layerImage(background: Int? = null): Bitmap = withContext(dispatcher) { Compositor.flatten(activeAlone(stack), background) }
+
+    private fun activeAlone(s: Stack): Stack =
+        s.copy(layers = listOfNotNull(s.active?.copy(visible = true, opacity = 1f, mode = LayerMode.NORMAL)))
+
     /** Sticker exports use the current selection as a transparent cutout when present. */
     suspend fun stickerImage(): Bitmap = withContext(dispatcher) {
         val s = stack
@@ -2028,15 +2037,16 @@ class Engine {
     }
 
     /**
-     * The visible pixels inside the selection (transparent outside it), scaled down to at most
+     * The pixels inside the selection (transparent outside it) of the visible image, or with
+     * [layerOnly] of the active layer by itself (see [layerImage]), scaled down to at most
      * [maxSide] px across, and the selection's bounds; null without a selection.
      */
-    suspend fun selectionCutout(maxSide: Int): Pair<Bitmap, Rect>? = withContext(dispatcher) {
+    suspend fun selectionCutout(maxSide: Int, layerOnly: Boolean = false): Pair<Bitmap, Rect>? = withContext(dispatcher) {
         val s = stack
         val sel = s.selection ?: return@withContext null
         val b = sel.bounds
         val out = Bitmap.createBitmap(b.width(), b.height(), Bitmap.Config.ARGB_8888)
-        val flat = Compositor.flatten(s, region = b)
+        val flat = Compositor.flatten(if (layerOnly) activeAlone(s) else s, region = b)
         try {
             Canvas(out).apply {
                 translate(-b.left.toFloat(), -b.top.toFloat())

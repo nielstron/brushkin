@@ -755,6 +755,21 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         messages.tryEmit(if (t is io.github.nielstron.brushkin.ml.ModelUnavailable) t.message ?: "$what isn't available" else "$what failed: ${t.message ?: t.javaClass.simpleName}")
     }
 
+    /** What the AI tools look at: the whole visible image, or just the active layer. */
+    var aiWholeImage by mutableStateOf(false)
+        private set
+
+    private suspend fun aiSource(): android.graphics.Bitmap = if (aiWholeImage) engine.flattened(Color.WHITE) else engine.layerImage(Color.WHITE)
+
+    /** Looks at the other source, again for what's in progress: the object being picked or the depth map. */
+    fun changeAiTarget(whole: Boolean) {
+        if (whole == aiWholeImage || mlBusy != null) return
+        aiWholeImage = whole
+        objLogits = null; objCachedBitmap = null; objCachedVersion = -1L
+        if (dofOpen) estimateDepth()
+        else if (objSession != 0L) { objLayer = engine.stack.activeId; runObjectSelect() }
+    }
+
     // Object selection: taps on the object (and, to refine, on what isn't part of it).
 
     private val samText = "Selecting objects uses MobileSAM, an open model (Apache-2.0)."
@@ -770,6 +785,8 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     private var objBox: android.graphics.RectF? = null
     private var objLogits: FloatArray? = null
     private var objSession = 0L
+    /** The layer the object is being picked on. */
+    private var objLayer = 0L
     private var objMode = SelectMode.REPLACE
     private var objCachedBitmap: android.graphics.Bitmap? = null
     private var objCachedVersion = -1L
@@ -786,12 +803,15 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         objCachedBitmap = null; objCachedVersion = -1L
     }
 
+    private fun objectStart() { objectNew(); objSession = System.nanoTime(); objMode = objectMode; objLayer = engine.stack.activeId }
+
     /** The Object, Remove Object and Sticker tools replace the selection; only Object combines with it. */
     private val objectMode get() = if (tool == Tool.OBJECT_SELECT) selectMode else SelectMode.REPLACE
 
     /** A tap with the Object tool: a new object, or (while refining one) a point added to it or taken away. */
     fun objectTap(x: Float, y: Float) = withModels("Download object selection?", samText, objects.files) {
-        if (objSession == 0L) { objectNew(); objSession = System.nanoTime(); objMode = objectMode }
+        // Another layer is another picture: its object is a new one.
+        if (objSession == 0L || (!aiWholeImage && objLayer != engine.stack.activeId)) objectStart()
         val positive = !objSubtract || objPoints.isEmpty()
         // Adding something outside the loop: the loop no longer bounds the object.
         objLoop?.let { if (positive && !io.github.nielstron.brushkin.ml.LassoPrompt.near(it, x, y, loopMargin)) objLoop = null }
@@ -801,7 +821,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
 
     /** Sticker tool: picks the object inside [loop] (doc px, x/y pairs, drawn roughly around it). */
     fun objectLoop(loop: FloatArray) = withModels("Download object selection?", samText, objects.files) {
-        objectNew(); objSession = System.nanoTime(); objMode = objectMode
+        objectStart()
         val i = engine.info.value
         val (box, points) = io.github.nielstron.brushkin.ml.LassoPrompt.of(loop, i.width, i.height)
         objBox = box; objPoints.addAll(points); objLoop = loop
@@ -810,7 +830,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
 
     /** Selects the main subject (a box around almost the whole image); taps then refine it. */
     fun selectForeground() = withModels("Download object selection?", samText, objects.files) {
-        objectNew(); objSession = System.nanoTime(); objMode = objectMode
+        objectStart()
         val i = engine.info.value
         objBox = android.graphics.RectF(i.width * 0.03f, i.height * 0.03f, i.width * 0.97f, i.height * 0.97f)
         runObjectSelect()
@@ -834,7 +854,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
                 if (cached != null) {
                     small = cached; fullW = objCachedFullW; fullH = objCachedFullH
                 } else {
-                    val full = engine.flattened(Color.WHITE)
+                    val full = aiSource()
                     fullW = full.width; fullH = full.height
                     small = withContext(Dispatchers.Default) {
                         // ≤1024 px (the model's input size), dimensions rounded to multiples of 16.
@@ -860,7 +880,8 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
                 if (session != objSession) return@launch // started over meanwhile
                 if (m == null) {
                     if (!refining) {
-                        messages.tryEmit(when { loop != null -> "Nothing found inside the loop. Try drawing it closer around the object."; box != null -> "No foreground subject found"; else -> "No object found there. Try tapping the middle of it." })
+                        if (!aiWholeImage && engine.info.value.layers.size > 1) messages.tryEmit("Nothing found on this layer. Choose Image to look at all layers.")
+                        else messages.tryEmit(when { loop != null -> "Nothing found inside the loop. Try drawing it closer around the object."; box != null -> "No foreground subject found"; else -> "No object found there. Try tapping the middle of it." })
                         objectNew()
                     }
                     else { objPoints.removeAt(objPoints.size - 1); messages.tryEmit("That would leave nothing selected") }
@@ -888,7 +909,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     var stickerPreview by mutableStateOf<StickerPreview?>(null)
 
     private suspend fun renderSticker(maxSide: Int): Pair<io.github.nielstron.brushkin.engine.Sticker.Rendered, android.graphics.RectF>? {
-        val (cut, b) = engine.selectionCutout(maxSide) ?: return null
+        val (cut, b) = engine.selectionCutout(maxSide, layerOnly = !aiWholeImage) ?: return null
         val outline = stickerOutline; val color = stickerColor; val shadow = stickerShadow
         val r = withContext(Dispatchers.Default) { io.github.nielstron.brushkin.engine.Sticker.render(cut, outline * maxOf(cut.width, cut.height), color, shadow) }
         cut.recycle()
@@ -985,13 +1006,16 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     var dofFocus by mutableStateOf<android.graphics.PointF?>(null)
     var dofOpen by mutableStateOf(false)
 
-    fun depthOfField() = withModels("Download depth estimation?", "Depth of field uses ZipDepth, an open model (MIT), to tell near from far.", listOf(io.github.nielstron.brushkin.ml.ImageModels.DEPTH)) {
+    fun depthOfField() = withModels("Download depth estimation?", "Depth of field uses ZipDepth, an open model (MIT), to tell near from far.", listOf(io.github.nielstron.brushkin.ml.ImageModels.DEPTH)) { estimateDepth() }
+
+    private fun estimateDepth() {
         mlBusy = "Estimating depth"
         mlJob = viewModelScope.launch {
             try {
-                val src = engine.flattened(Color.WHITE)
+                val src = aiSource()
                 val d = try { images.depth(src) } finally { src.recycle() }
                 depthMap = DepthMap(d, io.github.nielstron.brushkin.ml.ImageModels.DEPTH_SIDE)
+                if (dofOpen) return@launch // Only the map changed; the focus stays.
                 val i = engine.info.value
                 // Start focused on the nearest thing in the middle of the image.
                 dofFocus = android.graphics.PointF(i.width / 2f, i.height / 2f)
