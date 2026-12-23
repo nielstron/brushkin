@@ -117,8 +117,41 @@ data class TextSpec(
         return positioned.copy(pathMatrix = FloatArray(9).also { m.getValues(it) })
     }
 
-    /** The box's width (px): fixed, or as wide as the widest paragraph plus padding. */
-    fun outerWidth(): Float = boxWidth ?: (layout(paint()).width + size * 0.15f * 2)
+    /**
+     * The box's width (px): fixed, or as wide as the widest paragraph, plus padding. A fixed box
+     * grows outward by any padding beyond the usual 0.15 em (see [pad]); its lines wrap as before.
+     */
+    fun outerWidth(): Float {
+        val p = paint(); val layout = layout(p); val pad = pad(p, layout)
+        return boxWidth?.let { it + 2 * (pad - size * 0.15f) } ?: (layout.width + pad * 2)
+    }
+
+    /** The padding (px) around the lines on each side; see [pad]. */
+    fun pad(): Float { val p = paint(); return pad(p, layout(p)) }
+
+    /**
+     * 0.15 em, or more where the glyphs draw outside the lines' box: many display fonts have caps
+     * taller than their ascent or negative side bearings, and the box would otherwise cut them off.
+     * The same on every side, so the box's origin and the on-canvas editor stay simple.
+     */
+    private fun pad(p: Paint, layout: android.text.StaticLayout): Float {
+        val base = size * 0.15f
+        val stroke = if (outline) outlinePaint(p).strokeWidth / 2 else 0f
+        val ink = android.graphics.Rect()
+        var over = 0f
+        for (i in 0 until layout.lineCount) {
+            val start = layout.getLineStart(i)
+            var end = layout.getLineEnd(i)
+            while (end > start && shown[end - 1].isWhitespace()) end--
+            if (end <= start) continue
+            p.getTextBounds(shown, start, end, ink)
+            val baseline = layout.getLineBaseline(i).toFloat()
+            val left = layout.getLineLeft(i) + ink.left
+            val right = layout.getLineRight(i) + (ink.right - p.measureText(shown, start, end))
+            over = maxOf(over, -left, -(baseline + ink.top), right - layout.width, baseline + ink.bottom - layout.height)
+        }
+        return if (over + stroke <= base) base else kotlin.math.ceil(over + stroke) + 1f
+    }
 
     /** The text rendered unpositioned (for placing as a floating layer). */
     fun renderBox(): Bitmap {
@@ -133,8 +166,8 @@ data class TextSpec(
         val p = paint().apply { if (linearText) flags = flags or Paint.LINEAR_TEXT_FLAG or Paint.SUBPIXEL_TEXT_FLAG }
         val layout = layout(p)
         val outLayout = if (outline) layout(outlinePaint(p)) else null
-        val pad = size * 0.15f
-        val w = (boxWidth?.toInt() ?: (layout.width + pad * 2).toInt()).coerceAtLeast(1)
+        val pad = pad(p, layout)
+        val w = (boxWidth?.let { it + 2 * (pad - size * 0.15f) }?.toInt() ?: (layout.width + pad * 2).toInt()).coerceAtLeast(1)
         val h = (layout.height + pad * 2).toInt().coerceAtLeast(1)
         return Triple(w, h) { c ->
             c.save()

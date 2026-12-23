@@ -102,7 +102,7 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
     val scale = hypot(v[0], v[3])
     val yDirection = if (v[0] * v[4] < v[1] * v[3]) -1f else 1f
     val angle = Math.toDegrees(atan2(v[3], v[0]).toDouble()).toFloat()
-    val pad = spec.size * 0.15f * scale
+    val pad = remember(spec) { spec.pad() } * scale
     val fontSp = with(density) { (spec.size * scale).toSp() }
     val focus = remember { FocusRequester() }
     // Move & scale mode: the keyboard goes away and the text box follows one or two fingers.
@@ -146,7 +146,9 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
             // differences, and the field shifts so that slack doesn't move the lines either.
             val autoW = if (spec.boxWidth == null && spec.text.isNotEmpty()) remember(spec) { spec.outerWidth() } else null
             val slack = if (autoW != null) autoW * scale * 0.03f + with(density) { 4.dp.toPx() } else 0f
-            val boxW = (spec.boxWidth ?: autoW)?.let { with(density) { (it * scale + slack).toDp() } }
+            // A fixed box is as wide as the rendered one, which grows outward for glyphs past the lines (TextSpec.pad).
+            val fixedW = if (spec.boxWidth != null) remember(spec) { spec.outerWidth() } else null
+            val boxW = (fixedW ?: autoW)?.let { with(density) { (it * scale + slack).toDp() } }
             val shift = when (spec.justify) { Justify.CENTER -> slack / 2; Justify.RIGHT -> slack; else -> 0f }
             BasicTextField(
                 value = spec.text,
@@ -210,7 +212,7 @@ fun TextOverlay(vm: EditorViewModel, holder: CanvasHolder, viewVersion: () -> In
                             val start = latest.boxWidth ?: run {
                                 val cos = kotlin.math.cos(Math.toRadians(angle.toDouble())).toFloat()
                                 val visible = if (cos > 0.5f) (view.width - 44.dp.toPx() - v[2]) / cos else Float.MAX_VALUE
-                                minOf(fieldSize.width.toFloat(), visible) / scale
+                                minOf(fieldSize.width.toFloat(), visible) / scale - 2 * (latest.pad() - latest.size * 0.15f)
                             }
                             vm.updateTextEdit(latest.copy(boxWidth = (start + drag.x / scale).coerceAtLeast(latest.size)))
                         }
