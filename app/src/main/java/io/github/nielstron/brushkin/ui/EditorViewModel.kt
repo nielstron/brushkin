@@ -1304,6 +1304,26 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
         engine.commitFloating(android.graphics.Matrix(f.matrix), tool.label)
     }
 
+    /**
+     * Makes [id] the active layer. Like GIMP, a transform tool follows the change: a lifted layer's
+     * pending transform is applied to that layer (an untouched lift is just put back), then Scale,
+     * Rotate, Warp, … show their handles on the new layer. Move picks the new layer on the next drag.
+     */
+    fun selectLayer(id: Long) {
+        if (id == engine.stack.activeId) return
+        val f = engine.floating
+        val lifted = f != null && f.targetLayerId != null
+        if (lifted) {
+            if (f!!.deformed || f.matrix != f.initial) engine.commitFloating(android.graphics.Matrix(f.matrix), tool.label)
+            else engine.cancelFloating()
+        }
+        engine.setActive(id)
+        if (lifted && tool.confirmTransform && !transformWhole) {
+            handles.clear()
+            if (tool == Tool.WARP || tool == Tool.CAGE) engine.meshBegin(cage = tool == Tool.CAGE) else engine.liftActive()
+        }
+    }
+
     /** Inserting starts an interactive placement, including when opened from the hand tool. */
     fun placeFloating(bitmap: android.graphics.Bitmap, name: String, at: android.graphics.Point? = null, matrix: android.graphics.Matrix? = null, atSize: android.util.Size? = null) {
         placingFromHand = tool == Tool.NAVIGATE

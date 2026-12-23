@@ -880,7 +880,8 @@ class Engine {
 
     // ---------------------------------------------------------------- layers
 
-    fun setActive(id: Long) = post { stack = stack.copy(activeId = id); publish() }
+    /** Redraws too: Move and Scale draw their handles around the active layer. */
+    fun setActive(id: Long) = post { stack = stack.copy(activeId = id); publish(); invalidate() }
 
     fun addLayer(name: String = "Layer", fill: Int? = null) = post {
         val s = stack
@@ -1954,10 +1955,16 @@ class Engine {
                     replaceLayerPixels(s, target, newPixels, name)
                     if (ss != null) { ss.matrix.set(f.matrix); ss.version = version }
                 } else {
-                    c.drawBitmap(f.bitmap, f.matrix, Paint().apply { isFilterBitmap = true; isAntiAlias = true })
+                    val fp = Paint().apply { isFilterBitmap = true; isAntiAlias = true }
+                    c.drawBitmap(f.bitmap, f.matrix, fp)
                     floating = null
                     val spec = f.text?.withMatrix(f.matrix)
-                    val l = Layer(name = uniqueName(spec?.let { textName(it) } ?: f.name), pixels = if (spec != null) spec.renderLayer(s.width, s.height) else TiledBitmap.fromBitmap(out), text = spec)
+                    // An inserted or pasted image keeps what lies beyond the canvas (layers can be larger than the image).
+                    val outside = if (spec != null) emptyMap() else {
+                        val area = RectF(0f, 0f, f.bitmap.width.toFloat(), f.bitmap.height.toFloat()).also { f.matrix.mapRect(it) }.let { val r = Rect(); it.roundOut(r); r }
+                        LayerExtent.outsideTiles(area, s.width, s.height) { cc -> cc.drawBitmap(f.bitmap, f.matrix, fp) }
+                    }
+                    val l = Layer(name = uniqueName(spec?.let { textName(it) } ?: f.name), pixels = if (spec != null) spec.renderLayer(s.width, s.height) else TiledBitmap.fromBitmap(out), text = spec, outside = outside)
                     stack = s.insertAbove(s.activeId, l).copy(activeId = l.id)
                     record("Insert ${f.name}", s, extraBytes = 0)
                 }

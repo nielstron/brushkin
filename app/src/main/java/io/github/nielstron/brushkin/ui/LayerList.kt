@@ -36,6 +36,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.flow.first
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -106,6 +107,14 @@ fun LayerList(vm: EditorViewModel, info: DocInfo, modifier: Modifier = Modifier)
     val depthStep = with(density) { DepthDragStep.toPx() }
     var viewport by remember { mutableIntStateOf(0) }
     var drag by remember { mutableStateOf<RowDrag?>(null) }
+
+    // Opening the list shows the active layer at the top (as far as the list scrolls), once laid out.
+    LaunchedEffect(Unit) {
+        val index = rows.indexOfFirst { it.id == info.activeId }
+        if (index <= 0) return@LaunchedEffect
+        androidx.compose.runtime.snapshotFlow { scroll.maxValue }.first { it > 0 && it != Int.MAX_VALUE }
+        scroll.scrollTo((index * pitch).roundToInt())
+    }
 
     fun topOf(d: RowDrag): Float {
         val remaining = d.order.size - LayerDrag.blockSize(d.order, d.index)
@@ -225,7 +234,7 @@ private fun LayerRow(
     }
     Row(
         modifier.fillMaxWidth().height(RowHeight).clip(RowShape).background(background).border(if (dropTarget) 2.dp else 1.dp, border, RowShape)
-            .clickable { e.setActive(l.id) }.padding(start = Indent * depth),
+            .clickable { vm.selectLayer(l.id) }.padding(start = Indent * depth),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (l.isGroup) IconButton(onClick = { e.toggleExpanded(l.id) }, modifier = Modifier.size(32.dp, 48.dp)) {
