@@ -570,6 +570,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
             val vp = Path(p); vp.transform(viewMatrix)
             canvas.drawPath(vp, guideDark); canvas.drawPath(vp, guide)
         }
+        drawShapeHandles(canvas)
         vm.cropRect?.let { r ->
             val vr = Path().apply { addRect(r, Path.Direction.CW); transform(viewMatrix) }
             val outside = Path().apply { addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW); op(vr, Path.Op.DIFFERENCE) }
@@ -746,9 +747,13 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
     // ------------------------------------------------------------------ input
 
     private enum class Mode { FILTER_POINT, NONE, STROKE, VIEW, PAN, SHAPE, PICK, FLOAT_MOVE, FLOAT_SCALE, FLOAT_ROTATE, CROP, IGNORE, PATH_POINT, PATH_HANDLE, PATH_NEW,
-        FLOAT_SHEAR, FLOAT_CORNER, FLOAT_3D, FLOAT_HANDLE, WARP_PUSH, CAGE_DRAG, GUIDE, PLANE_CORNER, FOCUS }
+        FLOAT_SHEAR, FLOAT_CORNER, FLOAT_3D, FLOAT_HANDLE, WARP_PUSH, CAGE_DRAG, GUIDE, PLANE_CORNER, FOCUS, SHAPE_EDIT }
 
     private var mode = Mode.NONE
+    /** Editing the live rectangle/ellipse selection: corners 0-3 (nw, ne, se, sw), edges 4-7 (n, e, s, w), 8 = move. */
+    private var shapeHandle = -1
+    private val shapeStart = RectF()
+    private val shapeNow = RectF()
     private var downTime = 0L
     private var down = PointF()
     private var downDoc = PointF()
@@ -1032,7 +1037,17 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
             return
         }
         when (tool) {
-            Tool.RECT_SELECT, Tool.ELLIPSE_SELECT, Tool.GRADIENT -> { mode = Mode.SHAPE; preview = Path() }
+            Tool.RECT_SELECT, Tool.ELLIPSE_SELECT -> {
+                // On the live shape a drag resizes (handles) or moves (inside) it; elsewhere it draws a new one.
+                val live = vm.currentLiveShape()
+                val hit = live?.let { shapeHit(it.rect, e.x, e.y) } ?: -1
+                if (live != null && hit >= 0) {
+                    mode = Mode.SHAPE_EDIT; shapeHandle = hit
+                    shapeStart.set(live.rect); shapeNow.set(live.rect)
+                    preview = vm.shapePath(shapeNow, live.ellipse, live.radius)
+                } else { mode = Mode.SHAPE; preview = Path() }
+            }
+            Tool.GRADIENT -> { mode = Mode.SHAPE; preview = Path() }
             Tool.FREE_SELECT, Tool.STICKER -> {
                 mode = Mode.SHAPE; lasso = Path().apply { moveTo(downDoc.x, downDoc.y) }; preview = lasso
                 loop.clear(); loop.add(PointF(downDoc.x, downDoc.y))
@@ -1079,6 +1094,11 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                 vm.tool == Tool.GRADIENT -> preview = Path().apply { moveTo(downDoc.x, downDoc.y); lineTo(d.x, d.y) }
                 vm.tool == Tool.RECT_SELECT || vm.tool == Tool.ELLIPSE_SELECT -> preview = shapePath(downDoc, d)
             }
+            Mode.SHAPE_EDIT -> vm.liveShape?.let { live ->
+                shapeNow.set(editedShape(d))
+                preview = vm.shapePath(shapeNow, live.ellipse, live.radius)
+                vm.liveShapeDrag = RectF(shapeNow)
+            }
             Mode.FLOAT_MOVE, Mode.FLOAT_SCALE, Mode.FLOAT_ROTATE, Mode.FLOAT_SHEAR, Mode.FLOAT_CORNER, Mode.FLOAT_3D,
             Mode.FLOAT_HANDLE, Mode.CAGE_DRAG -> dragFloating(px, py)
             Mode.PATH_POINT, Mode.PATH_HANDLE, Mode.PATH_NEW -> dragPath(d)
@@ -1087,22 +1107,82 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
         invalidate()
     }
 
-    private fun shapeRect(a: PointF, b: PointF): RectF {
+    private fun shapeRect(a: PointF, b: PointF, fromCenter: Boolean = vm.fromCenter): RectF {
         var w = b.x - a.x; var h = b.y - a.y
         vm.keptAspect()?.let { r -> val m = max(abs(w), abs(h) * r); w = Math.copySign(m, w); h = Math.copySign(m / r, h) }
-        return if (vm.fromCenter) RectF(a.x - abs(w), a.y - abs(h), a.x + abs(w), a.y + abs(h))
+        return if (fromCenter) RectF(a.x - abs(w), a.y - abs(h), a.x + abs(w), a.y + abs(h))
         else RectF(min(a.x, a.x + w), min(a.y, a.y + h), max(a.x, a.x + w), max(a.y, a.y + h))
     }
 
-    private fun shapePath(a: PointF, b: PointF): Path {
-        val r = shapeRect(a, b)
-        val rad = minOf(vm.cornerRadius, r.width() / 2, r.height() / 2)
-        return Path().apply {
-            when {
-                vm.tool == Tool.ELLIPSE_SELECT -> addOval(r, Path.Direction.CW)
-                vm.tool == Tool.RECT_SELECT && rad > 0.5f -> addRoundRect(r, rad, rad, Path.Direction.CW)
-                else -> addRect(r, Path.Direction.CW)
+    private fun shapePath(a: PointF, b: PointF): Path = vm.shapePath(shapeRect(a, b), vm.tool == Tool.ELLIPSE_SELECT)
+
+    /** The live shape's handles on screen: corners nw, ne, se, sw, then edge midpoints n, e, s, w. */
+    private fun shapeHandles(r: RectF): FloatArray {
+        val cx = (r.left + r.right) / 2; val cy = (r.top + r.bottom) / 2
+        return floatArrayOf(r.left, r.top, r.right, r.top, r.right, r.bottom, r.left, r.bottom, cx, r.top, r.right, cy, cx, r.bottom, r.left, cy)
+            .also { viewMatrix.mapPoints(it) }
+    }
+
+    /** Which handle of [r] is at screen ([x], [y]): corners first, then edges, then 8 inside; -1 outside. */
+    private fun shapeHit(r: RectF, x: Float, y: Float): Int {
+        val pts = shapeHandles(r)
+        val reach = 24 * density
+        val near = (0 until 8).filter { hypot(x - pts[it * 2], y - pts[it * 2 + 1]) < reach }
+        near.firstOrNull { it < 4 }?.let { return it }
+        near.firstOrNull()?.let { return it }
+        val d = docPoint(x, y)
+        return if (r.contains(d.x, d.y)) 8 else -1
+    }
+
+    /** [shapeStart] changed by dragging handle [shapeHandle] from [downDoc] to [d]. */
+    private fun editedShape(d: PointF): RectF {
+        val r = RectF(shapeStart)
+        val dx = d.x - downDoc.x; val dy = d.y - downDoc.y
+        when (val h = shapeHandle) {
+            8 -> r.offset(dx, dy)
+            in 0..3 -> {
+                // A corner moves against the opposite one, keeping the aspect ratio option.
+                val left = h == 0 || h == 3; val top = h <= 1
+                val anchor = PointF(if (left) r.right else r.left, if (top) r.bottom else r.top)
+                val corner = PointF((if (left) r.left else r.right) + dx, (if (top) r.top else r.bottom) + dy)
+                return shapeRect(anchor, corner, fromCenter = false)
             }
+            4 -> r.top += dy
+            5 -> r.right += dx
+            6 -> r.bottom += dy
+            7 -> r.left += dx
+        }
+        r.sort()
+        return r
+    }
+
+    private val sizeText = Paint().apply { color = 0xFFECECEE.toInt(); textSize = 12f * resources.displayMetrics.scaledDensity; isAntiAlias = true; typeface = android.graphics.Typeface.MONOSPACE }
+    private val sizeBack = Paint().apply { color = 0xF01B1B1F.toInt(); isAntiAlias = true }
+
+    /** Handles on the live rectangle or ellipse (and, while resizing, its size in image pixels). */
+    private fun drawShapeHandles(canvas: Canvas) {
+        if (vm.navigating || mode == Mode.SHAPE) return
+        val live = vm.currentLiveShape() ?: return
+        val r = if (mode == Mode.SHAPE_EDIT) shapeNow else live.rect
+        if (live.ellipse) {
+            val box = Path().apply { addRect(r, Path.Direction.CW); transform(viewMatrix) }
+            canvas.drawPath(box, guideDark); canvas.drawPath(box, guide)
+        }
+        val pts = shapeHandles(r)
+        for (i in 0 until 8) {
+            val radius = (if (i < 4) 7f else 5.5f) * density
+            val dragging = mode == Mode.SHAPE_EDIT && i == shapeHandle
+            canvas.drawCircle(pts[i * 2], pts[i * 2 + 1], radius, if (dragging) accentFill else handleFill)
+            canvas.drawCircle(pts[i * 2], pts[i * 2 + 1], radius, accent)
+        }
+        if (mode == Mode.SHAPE_EDIT && shapeHandle in 0..7) {
+            val label = "${r.width().roundToInt()} × ${r.height().roundToInt()}"
+            val pad = 8 * density
+            val tw = sizeText.measureText(label)
+            val x = (pts[shapeHandle * 2] - tw / 2).coerceIn(pad, width - tw - pad)
+            val y = (pts[shapeHandle * 2 + 1] + 40 * density).coerceIn(pad + sizeText.textSize, height - pad)
+            canvas.drawRoundRect(x - pad, y - sizeText.textSize - pad / 2, x + tw + pad, y + pad, 9 * density, 9 * density, sizeBack)
+            canvas.drawText(label, x, y, sizeText)
         }
     }
 
@@ -1141,7 +1221,7 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                     }
                     vm.tool == Tool.RECT_SELECT || vm.tool == Tool.ELLIPSE_SELECT ->
                         if (isTap) engine.selectNone()
-                        else engine.select(shapePath(downDoc, d), vm.selectMode, vm.antialias, vm.feather, if (vm.tool == Tool.ELLIPSE_SELECT) "Ellipse Select" else "Rectangle Select")
+                        else vm.selectShape(shapeRect(downDoc, d), vm.tool == Tool.ELLIPSE_SELECT)
                     vm.tool == Tool.FREE_SELECT -> {
                         val l = lasso
                         if (l != null && !isTap) { l.close(); engine.select(Path(l), vm.selectMode, vm.antialias, vm.feather, "Free Select") }
@@ -1174,6 +1254,13 @@ class CanvasView(context: Context, private val vm: EditorViewModel) : View(conte
                     vm.tool == Tool.MEME -> if (isTap) vm.memeTap(d.x, d.y)
                 }
                 preview = null; lasso = null
+            }
+            Mode.SHAPE_EDIT -> {
+                // A tap on the shape keeps it; a drag resizes or moves it in its one undo step.
+                if (!isTap && shapeNow != shapeStart && shapeNow.width() >= 1f && shapeNow.height() >= 1f) vm.editLiveShape(RectF(shapeNow))
+                else vm.liveShapeDrag = null
+                shapeHandle = -1
+                preview = null
             }
             Mode.PICK -> {
                 // Sample where the finger lifted; the result arrives from the engine thread.

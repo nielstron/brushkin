@@ -46,7 +46,7 @@ internal enum class TourStep(val target: TourTarget, val title: String, val inst
     SELECT(TourTarget.SUN, "Select the sun", "Drag from the upper left of the sun to its lower right. The dashed outline marks your selection."),
     BRUSH(TourTarget.BRUSH_SLOT, "Switch to Paintbrush", "Tap the brush in the second tool slot. Your selection stays in place."),
     PAINT(TourTarget.PAINT_AREA, "Paint across the edge", "Drag through your selection and into the sky. Only the part inside the outline takes paint."),
-    DESELECT(TourTarget.DESELECT, "Remove the selection", "Tap Deselect to lift the outline and see the edge of your stroke."),
+    DESELECT(TourTarget.DESELECT, "Remove the selection", "Tap × on the selection to lift the outline and see the edge of your stroke."),
     COMPARE(TourTarget.LAYERS, "Compare the two layers", "Open Layers again. Your stroke is on the upper layer."),
     HIDE(TourTarget.VISIBILITY, "Hide your stroke", "Tap the eye on the upper layer. The original landscape is still underneath."),
     REOPEN(TourTarget.LAYERS, "See the original sun", "Your stroke is hidden. Tap Layers to bring it back."),

@@ -463,6 +463,67 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     var selectMode by mutableStateOf(SelectMode.REPLACE)
     var feather by mutableStateOf(0f)
     var antialias by mutableStateOf(true)
+
+    /**
+     * The rectangle or ellipse just drawn, still editable (like GIMP): its handles resize it until
+     * another edit, a tool switch or a new shape. Each change replaces that one undo step.
+     */
+    class LiveShape(val rect: android.graphics.RectF, val ellipse: Boolean, val mode: SelectMode, val antialias: Boolean,
+        val feather: Float, val radius: Float, val engine: io.github.nielstron.brushkin.engine.Engine, val version: Long)
+    var liveShape by mutableStateOf<LiveShape?>(null)
+        private set
+    /** The live shape's rectangle while a handle is being dragged (doc coordinates), for the × to follow. */
+    var liveShapeDrag by mutableStateOf<android.graphics.RectF?>(null)
+
+    /** The live shape, if it is still the latest edit of the current image with its own tool. */
+    fun currentLiveShape(): LiveShape? = liveShape?.takeIf {
+        it.engine === engine && it.version == engine.info.value.version && engine.floating == null &&
+            tool == (if (it.ellipse) Tool.ELLIPSE_SELECT else Tool.RECT_SELECT)
+    }
+
+    fun shapePath(r: android.graphics.RectF, ellipse: Boolean, radius: Float = cornerRadius): android.graphics.Path {
+        val rad = minOf(radius, r.width() / 2, r.height() / 2)
+        return android.graphics.Path().apply {
+            when {
+                ellipse -> addOval(r, android.graphics.Path.Direction.CW)
+                rad > 0.5f -> addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW)
+                else -> addRect(r, android.graphics.Path.Direction.CW)
+            }
+        }
+    }
+
+    private fun shapeName(ellipse: Boolean) = if (ellipse) "Ellipse Select" else "Rectangle Select"
+
+    /** Selects a drawn rectangle or ellipse and keeps it editable. */
+    fun selectShape(r: android.graphics.RectF, ellipse: Boolean) {
+        val e = engine
+        val shape = LiveShape(android.graphics.RectF(r), ellipse, selectMode, antialias, feather, cornerRadius, e, -1)
+        viewModelScope.launch {
+            e.select(shapePath(r, ellipse), shape.mode, shape.antialias, shape.feather, shapeName(ellipse)).join()
+            liveShape = LiveShape(shape.rect, ellipse, shape.mode, shape.antialias, shape.feather, shape.radius, e, e.info.value.version)
+            canvas?.view?.invalidate()
+        }
+    }
+
+    /** Resizes or moves the live shape: its selection step is redone with the new rectangle. */
+    fun editLiveShape(r: android.graphics.RectF) {
+        val live = currentLiveShape() ?: return
+        val e = live.engine
+        viewModelScope.launch {
+            e.undo().join()
+            e.select(shapePath(r, live.ellipse, live.radius), live.mode, live.antialias, live.feather, shapeName(live.ellipse)).join()
+            liveShape = LiveShape(android.graphics.RectF(r), live.ellipse, live.mode, live.antialias, live.feather, live.radius, e, e.info.value.version)
+            liveShapeDrag = null
+            canvas?.view?.invalidate()
+        }
+    }
+
+    fun deselect() {
+        liveShape = null; liveShapeDrag = null
+        engine.selectNone()
+        objectNew()
+        canvas?.view?.invalidate()
+    }
     var threshold by mutableStateOf(15f)
     var sampleMerged by mutableStateOf(false)
     var fillWholeSelection by mutableStateOf(false)
@@ -1272,7 +1333,7 @@ class EditorViewModel private constructor(app: Application, sharedResources: Res
     private fun prepareEditingTool(t: Tool) {
         // Leaving a transform tool discards an unapplied transform (like GIMP).
         if (editingTool.liftsLayer && t != editingTool && engine.floating?.isTransform == true) engine.cancelFloating()
-        if (t != editingTool) { altEffect = false; objectNew() }
+        if (t != editingTool) { altEffect = false; objectNew(); liveShape = null; liveShapeDrag = null }
         editingTool = t
         if (t.paint != null) lastPaintTool = t
         // Scale and Rotate show handles right away; Move lifts on touch.

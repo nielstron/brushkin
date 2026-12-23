@@ -7,6 +7,9 @@ import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.boundsInParent
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
@@ -291,15 +294,23 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
             TabCountButton(vm.tabs, Modifier.size(48.dp, 52.dp).then(barGroup))
         }
 
-        // Selection and clipboard: × to deselect (any tool) and a chevron with the rest.
+        // Selection and clipboard: Cut and Copy, and a chevron with the rest; × on the selection deselects.
         // Deleting pixels stays on the Del key and Edit → Clear.
+        var selectionBar by remember { mutableStateOf<androidx.compose.ui.geometry.Rect?>(null) }
         if ((info.hasSelection || vm.clipHasImage) && !info.floating) {
             var menu by remember { mutableStateOf(false) }
             Row(
                 Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = (adSpace + if (vm.showRulers) 94 else 72).dp, end = 12.dp)
+                    .onGloballyPositioned { selectionBar = it.boundsInParent() }
                     .clip(RoundedCornerShape(14.dp)).background(Ui.panel.copy(alpha = 0.94f))
                     .border(1.dp, Ui.border, RoundedCornerShape(14.dp)),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
+                if (info.hasSelection) {
+                    IconButton(onClick = { vm.copy(cut = true) }) { Icon(Icons.Rounded.ContentCut, "Cut", tint = Ui.text) }
+                    IconButton(onClick = { vm.copy() }) { Icon(Icons.Rounded.ContentCopy, "Copy", tint = Ui.text) }
+                    Box(Modifier.width(1.dp).height(24.dp).background(Ui.border))
+                }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.ExpandMore, if (info.hasSelection) "Selection actions" else "Paste", tint = Ui.text) }
                     androidx.compose.material3.DropdownMenu(menu, { menu = false }, containerColor = Ui.panel) {
@@ -307,10 +318,6 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
                         fun Item(label: String, icon: ImageVector, run: () -> Unit) = androidx.compose.material3.DropdownMenuItem(
                             text = { Text(label, color = Ui.text) }, leadingIcon = { Icon(icon, null, tint = Ui.text) }, onClick = { menu = false; run() },
                         )
-                        if (info.hasSelection) {
-                            Item("Cut", Icons.Rounded.ContentCut) { vm.copy(cut = true) }
-                            Item("Copy", Icons.Rounded.ContentCopy) { vm.copy() }
-                        }
                         if (vm.clipHasImage) {
                             Item("Paste as new layer", Icons.Rounded.ContentPaste) { vm.paste() }
                             Item("Paste as new tab", Icons.Rounded.ContentPaste) { vm.pasteAsNewTab() }
@@ -323,8 +330,10 @@ private fun EditorWorkspace(vm: EditorViewModel, files: FileActions?, store: Sto
                         }
                     }
                 }
-                if (info.hasSelection) IconButton(onClick = { vm.engine.selectNone(); vm.objectNew(); holder.view?.invalidate() }, modifier = Modifier.tourTarget(TourTarget.DESELECT)) { Icon(Icons.Rounded.Close, "Deselect", tint = Ui.text) }
             }
+        } else selectionBar = null
+        if (info.hasSelection && !info.floating) holder.view?.let { view ->
+            DeselectBadge(vm, view, { viewVersion }, info.version, selectionBar, topSpace, bottomSpace)
         }
 
         androidx.compose.runtime.LaunchedEffect(vm.showGrid, vm.gridSize, vm.showRulers, vm.symmetryKind, vm.symmetrySegments) { holder.view?.invalidate() }
@@ -825,5 +834,50 @@ private fun ObjectSidePanel(vm: EditorViewModel, holder: CanvasHolder, modifier:
         Btn(Icons.Rounded.Remove, "Taps exclude", vm.objSubtract, Color(0xFFE5484D)) { vm.objSubtract = true }
         Box(Modifier.size(24.dp, 1.dp).background(Ui.border))
         Btn(Icons.Rounded.Close, "New object", false, Ui.muted) { vm.objectNew(); holder.view?.invalidate() }
+    }
+}
+
+
+/**
+ * × on the selection: just outside its top-right corner, or inside it where the selection bar is,
+ * and always on screen between the bars.
+ */
+@Composable
+private fun DeselectBadge(
+    vm: EditorViewModel, view: CanvasView, viewVersion: () -> Int, version: Long,
+    selectionBar: androidx.compose.ui.geometry.Rect?, topSpace: androidx.compose.ui.unit.Dp, bottomSpace: androidx.compose.ui.unit.Dp,
+) {
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val currentView = viewVersion()
+    // On the live rectangle or ellipse (following a drag), else on the whole selection.
+    val selected = remember(version) { vm.engine.stack.selection?.bounds } ?: return
+    // Reading the live shape's state here recomposes when a resize lands.
+    val live = vm.liveShape.let { vm.currentLiveShape()?.rect }
+    val bounds = vm.liveShapeDrag ?: live ?: android.graphics.RectF(selected)
+    // Not laid out yet: nothing to place it against.
+    if (view.width == 0 || view.height == 0) return
+    val center = remember(currentView, bounds, selectionBar, view.width, view.height, density, topSpace, bottomSpace) {
+        with(density) {
+            val r = android.graphics.RectF(bounds).also { view.viewMatrix.mapRect(it) }
+            val half = 24.dp.toPx(); val off = 26.dp.toPx(); val margin = 6.dp.toPx()
+            fun underBar(x: Float, y: Float) = selectionBar?.let { b -> x + half > b.left && x - half < b.right && y + half > b.top && y - half < b.bottom } == true
+            var x = r.right + 2.dp.toPx(); var y = r.top - off
+            if (underBar(x, y)) { x = r.right - off; y = r.top + off }
+            x = x.coerceIn(half + margin, (view.width - half - margin).coerceAtLeast(half + margin))
+            y = y.coerceIn(topSpace.toPx() + half, (view.height - bottomSpace.toPx() - half).coerceAtLeast(topSpace.toPx() + half))
+            if (underBar(x, y)) y = selectionBar!!.bottom + half + margin
+            androidx.compose.ui.geometry.Offset(x, y)
+        }
+    }
+    Box(
+        Modifier.offset { IntOffset((center.x - 24.dp.toPx()).toInt(), (center.y - 24.dp.toPx()).toInt()) }
+            .size(48.dp).tourTarget(TourTarget.DESELECT)
+            .clickable(onClickLabel = "Deselect") { vm.deselect() },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(Modifier.size(34.dp).clip(androidx.compose.foundation.shape.CircleShape).background(Ui.panel.copy(alpha = 0.96f))
+            .border(1.dp, Ui.border, androidx.compose.foundation.shape.CircleShape), contentAlignment = Alignment.Center) {
+            Icon(Icons.Rounded.Close, "Deselect", tint = Ui.text, modifier = Modifier.size(20.dp))
+        }
     }
 }
