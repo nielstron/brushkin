@@ -1,0 +1,1 @@
+If Brushkin closes unexpectedly, the next launch offers to send a crash report before the editor starts, so even a crash at startup can be reported. The report holds the error, the app version and your phone model, none of your images, and you can read it before sending it by email or any other app.
