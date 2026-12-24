@@ -52,9 +52,46 @@ class MainActivity : ComponentActivity(), FileActions {
     }
     private val createXcf = registerForActivityResult(ActivityResultContracts.CreateDocument("image/x-xcf")) { uri -> uri?.let { saveXcf(it) } }
 
+    /** False while the crash report screen is up: the editor, GEGL and the GPU haven't started. */
+    private var editorStarted = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge(statusBarStyle = SystemBarStyle.dark(getColor(R.color.ground)))
+        // Brushkin crashed last time: offer the report before starting what may have crashed it.
+        val report = CrashLog.startupReport
+        if (report != null) {
+            setContent {
+                BrushkinTheme {
+                    io.github.nielstron.brushkin.ui.CrashReportScreen(report.summary, report.details,
+                        onSend = { sendCrashReport(report); continueAfterCrash(report, savedInstanceState) },
+                        onContinue = { continueAfterCrash(report, savedInstanceState) })
+                }
+            }
+            return
+        }
+        startEditor(savedInstanceState)
+    }
+
+    private fun sendCrashReport(report: CrashLog.Report) {
+        val subject = "Brushkin crash report (${BuildConfig.VERSION_NAME}, ${android.os.Build.MANUFACTURER} ${android.os.Build.MODEL})"
+        val attachment = BugReport.crash(this, report)
+        // Without a mail app (common on phones without Google services), any app can take it.
+        if (!BugReport.compose(this, subject, attachment))
+            startActivity(Intent.createChooser(BugReport.draft(subject, attachment).putExtra(Intent.EXTRA_TEXT, report.details), "Send crash report"))
+    }
+
+    private fun continueAfterCrash(report: CrashLog.Report, savedInstanceState: Bundle?) {
+        CrashLog.handled(this, report)
+        NativeGegl.prepare(applicationContext)
+        startEditor(savedInstanceState)
+        // The lifecycle calls skipped while the report was shown.
+        NativeGegl.restoreTileCache()
+        store.resume()
+    }
+
+    private fun startEditor(savedInstanceState: Bundle?) {
+        editorStarted = true
         store = StoreIntegration(this)
         store.start()
         setContent { BrushkinTheme { EditorScreen(vm, this, store) } }
@@ -72,13 +109,14 @@ class MainActivity : ComponentActivity(), FileActions {
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (!editorStarted) return
         // Clipboard contents can only be inspected while focused.
         if (hasFocus) vm.refreshClipboard()
     }
 
     /** GIMP's keyboard shortcuts for hardware keyboards (text fields get keys first). */
     override fun onKeyDown(keyCode: Int, event: android.view.KeyEvent): Boolean {
-        if (vm.showGuidedTour) return super.onKeyDown(keyCode, event)
+        if (!editorStarted || vm.showGuidedTour) return super.onKeyDown(keyCode, event)
         val e = vm.engine
         val sel = e.info.value.hasSelection
         if (event.isCtrlPressed) {
@@ -104,6 +142,8 @@ class MainActivity : ComponentActivity(), FileActions {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        // Opened again during the crash report: the editor takes this intent when it starts.
+        if (!editorStarted) { setIntent(intent); return }
         when (intent.action) {
             Intent.ACTION_MAIN -> if (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) vm.offerFirstUseTour()
             Intent.ACTION_VIEW, Intent.ACTION_SEND -> {
@@ -128,6 +168,7 @@ class MainActivity : ComponentActivity(), FileActions {
 
     override fun onStart() {
         super.onStart()
+        if (!editorStarted) return
         // The UI is back: undo the tile-cache trim from onTrimMemory (UI_HIDDEN and up).
         NativeGegl.restoreTileCache()
         visiting = incomingUri(intent) == null
@@ -135,6 +176,7 @@ class MainActivity : ComponentActivity(), FileActions {
 
     override fun onResume() {
         super.onResume()
+        if (!editorStarted) return
         store.resume()
         // Here, after onNewIntent (and onStart, in whichever order): an image shared to the running
         // editor isn't a visit, and the review prompt shouldn't come up over it.
@@ -143,12 +185,13 @@ class MainActivity : ComponentActivity(), FileActions {
     }
 
     override fun onDestroy() {
-        store.close()
+        if (editorStarted) store.close()
         super.onDestroy()
     }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (!editorStarted) return
         // Background tabs are saved; only their undo history is lost by letting them go.
         @Suppress("DEPRECATION")
         if (level == TRIM_MEMORY_RUNNING_CRITICAL || level >= TRIM_MEMORY_MODERATE) vm.tabs.releaseBackgroundTabs()
@@ -156,12 +199,14 @@ class MainActivity : ComponentActivity(), FileActions {
 
     override fun onPause() {
         super.onPause()
+        if (!editorStarted) return
         // Opening Recents only pauses the app, and swiping it away from there ends it almost at once.
         vm.saveForBackground()
     }
 
     override fun onStop() {
         super.onStop()
+        if (!editorStarted) return
         // Autosave off the main thread so leaving the app never stalls.
         vm.saveForBackground()
     }

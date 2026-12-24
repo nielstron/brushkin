@@ -43,6 +43,15 @@ internal object BugReport {
             if (!bitmap.compress(Bitmap.CompressFormat.PNG, 100, out)) throw IOException("Couldn’t encode the canvas")
         }
 
+    /** A crash report as a zip: report.txt, and the system's trace (tombstone or ANR) when there is one. */
+    fun crash(context: Context, report: CrashLog.Report): Attachment =
+        attachment(context, "Brushkin-crash-report.zip", "application/zip") { out ->
+            java.util.zip.ZipOutputStream(out).use { zip ->
+                zip.putNextEntry(java.util.zip.ZipEntry("report.txt")); zip.write(report.details.toByteArray()); zip.closeEntry()
+                if (report.trace != null) { zip.putNextEntry(java.util.zip.ZipEntry(report.traceName!!)); zip.write(report.trace); zip.closeEntry() }
+            }
+        }
+
     private fun attachment(context: Context, name: String, mimeType: String, write: (OutputStream) -> Unit): Attachment {
         val dir = File(context.cacheDir, "share/bug-reports").apply { mkdirs() }
         // Mail apps may reopen an attachment from a saved draft.
