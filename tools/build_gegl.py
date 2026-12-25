@@ -58,6 +58,16 @@ for name, url, checksum in sources:
 # Upstream's libffi wrap tracks a branch; pin the tested commit instead.
 wrap = root/'glib-2.84.4/subprojects/libffi.wrap'
 wrap.write_text(wrap.read_text().replace('revision=meson', 'revision=83d0cfd00d7d37af4b4349511d29f1f0512621b3'))
+# Some Android builds (vivo, AOSP's sys.use_fifo_ui) run the UI thread as SCHED_FIFO|SCHED_RESET_ON_FORK.
+# With an explicit PTHREAD_INHERIT_SCHED, bionic then copies that policy to every new thread, which an app
+# may not do: pthread_create fails with EPERM and GLib aborts (issue #20, in gegl_init). Without it, bionic
+# leaves the policy to the kernel, which starts the thread as SCHED_OTHER.
+gthread = root/'glib-2.84.4/glib/gthread-posix.c'
+code = gthread.read_text()
+inherit = '      pthread_attr_setinheritsched (&attr, PTHREAD_INHERIT_SCHED);\n'
+skipped = '      /* Brushkin: no PTHREAD_INHERIT_SCHED on Android, see tools/build_gegl.py */\n'
+assert code.count(inherit) + code.count(skipped) == 1, gthread
+gthread.write_text(code.replace(inherit, skipped))
 cross = root/'android.ini'
 cross.write_text(f"""[binaries]
 c = '{ndk}/{triple}29-clang'
