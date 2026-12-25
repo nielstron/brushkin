@@ -1,0 +1,1 @@
+Fixes a crash at every launch on phones that run apps at real-time priority, such as vivo phones with OriginOS.
